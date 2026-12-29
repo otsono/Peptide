@@ -370,6 +370,7 @@ fn points_of(model: &StageModel, layout: &Layout, was: &Value, entity: &Value, h
     }
 
     // each point the package places under a name
+    let called = names_of(entity);
     for p in &model.points {
         let Some(l) = find(had, &p.name) else { continue };
         settled.insert(p.name.clone());
@@ -379,6 +380,17 @@ fn points_of(model: &StageModel, layout: &Layout, was: &Value, entity: &Value, h
         };
         settings_say(plan, &p.name, &l, &n);
         let Some((x, y, turn)) = point_at(&n) else { continue };
+        // (its name is what the stage's code asks for it by: one renamed is put in again under the new one)
+        if let Some(now) = n["id"].as_str().and_then(|i| called.get(i)).filter(|now| **now != p.name) {
+            match (tree.chosen(&p.sites), like) {
+                (Some(s), Some(_)) => {
+                    plan.gone.push((s.clip, s.depth));
+                    put(plan, now, world(x, y, false, turn), What::Named { kind: kind(&n).unwrap_or_else(|| p.kind.clone()), why: "" });
+                }
+                _ => plan.not_written.push(format!("{now}: the package keeps its name, {}", p.name)),
+            }
+            continue
+        }
         let changed = !same(&l["frames"][0]["symbol"], &n["frames"][0]["symbol"]);
         let (sin, cos) = (turn - p.rotation).to_radians().sin_cos();
         let m = if changed { mul(&[cos, sin, -sin, cos, x, y], &[1.0, 0.0, 0.0, 1.0, -p.x, -p.y]) } else { ID };
@@ -470,6 +482,8 @@ fn instance_name(layer: &str, used: &mut HashSet<String>) -> String {
     let mut n: String = layer.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
     if !n.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') { n.insert(0, '_'); }
     if MEANT.iter().any(|m| m.eq_ignore_ascii_case(&n)) { n.push_str("_point"); }
+    // (these two mean what they do as any part of a name)
+    if ["shadowmask", "light_source"].iter().any(|m| n.to_ascii_lowercase().contains(m)) { n = "point".into(); }
     let free = (1..).map(|i| if i == 1 { n.clone() } else { format!("{n}_{i}") }).find(|n| !used.contains(n)).unwrap_or(n);
     used.insert(free.clone());
     free
@@ -479,21 +493,23 @@ fn instance_name(layer: &str, used: &mut HashSet<String>) -> String {
 struct Made { class: String, name: Option<String> }
 
 /// the classes of the points put in, as source, and a line for each saying what it became
-fn classes_for(swf: &[u8], tags: &[swf::Tag], adds: &[New]) -> (Vec<as3c::Source>, Vec<Made>, Vec<String>) {
+fn classes_for(swf: &[u8], tags: &[swf::Tag], adds: &[New], gone: &[(u16, u16)]) -> (Vec<as3c::Source>, Vec<Made>, Vec<String>) {
     let text = |s: &swf::SwfStr| s.to_str_lossy(encoding_rs::WINDOWS_1252).to_string();
     let mut links: HashMap<u16, String> = HashMap::new();
     let mut names: HashSet<String> = HashSet::new();
-    let of = |list: &[swf::Tag], names: &mut HashSet<String>| names.extend(list.iter().filter_map(|t| match t { swf::Tag::PlaceObject(p) => p.name.map(|n| text(&n)), _ => None }));
-    of(tags, &mut names);
+    let of = |clip: u16, list: &[swf::Tag], names: &mut HashSet<String>| names.extend(list.iter().filter_map(|t| match t { swf::Tag::PlaceObject(p) if !gone.contains(&(clip, p.depth)) => p.name.map(text), _ => None }));
+    of(0, tags, &mut names);
     for t in tags {
         match t {
-            swf::Tag::SymbolClass(l) => links.extend(l.iter().map(|l| (l.id, text(&l.class_name)))),
-            swf::Tag::DefineSprite(s) => of(&s.tags, &mut names),
+            swf::Tag::SymbolClass(l) => links.extend(l.iter().map(|l| (l.id, text(l.class_name)))),
+            swf::Tag::DefineSprite(s) => of(s.id, &s.tags, &mut names),
             _ => {}
         }
     }
     let mut used: HashSet<String> = crate::stage_parser::stage_blocks(swf).iter().flat_map(|b| b.classes.iter().map(|c| c.name.to_string())).chain(links.values().cloned())
         .map(|n| n.rsplit(['.', ':']).next().unwrap_or(&n).to_string()).collect();
+    // (a point starts hidden, and what does is known by its class or by its name)
+    names.extend(used.iter().cloned());
     let (mut sources, mut made, mut said) = (Vec::new(), Vec::new(), Vec::new());
     for a in adds {
         let like = links.get(&a.like).cloned().unwrap_or_default();
@@ -540,7 +556,7 @@ pub fn write(swf_bytes: &[u8], plan: &Plan) -> Result<(Vec<u8>, Vec<String>)> {
     let swf_bytes = if adds.is_empty() { (made, said) = (vec![], vec![]); swf_bytes } else {
         let buf = swf::decompress_swf(swf_bytes)?;
         let sources;
-        (sources, made, said) = classes_for(swf_bytes, &swf::parse_swf(&buf)?.tags, adds);
+        (sources, made, said) = classes_for(swf_bytes, &swf::parse_swf(&buf)?.tags, adds, gone);
         coded = as3c::into_package(swf_bytes, &sources)?.0;
         &coded
     };

@@ -337,7 +337,7 @@ pub fn fighter_entity(dir: &Path) -> Option<String> {
 
 /// the scripts that state the attacks and hit boxes of an SSF2 project's fighter (paths within the project), the ids of
 /// the animations it was imported with and the label each was, and whether the scripts keep all the package states
-pub struct FighterStats { pub entity: String, pub id: String, pub attacks: Option<String>, pub hitboxes: Option<String>, pub labels: std::collections::HashMap<String, String>, pub whole: bool }
+pub struct FighterStats { pub fighter: String, pub entity: String, pub id: String, pub attacks: Option<String>, pub hitboxes: Option<String>, pub labels: std::collections::HashMap<String, String>, pub whole: bool }
 
 pub fn fighter_stats(dir: &Path) -> Option<FighterStats> {
     let entity = fighter_entity(dir)?;
@@ -349,7 +349,7 @@ pub fn fighter_stats(dir: &Path) -> Option<FighterStats> {
     let files = scripts_by_guid(dir);
     let at = |part: &str| declared[&fighter][part].as_str().and_then(|g| files.get(g)).map(|f| f.strip_prefix(dir).unwrap_or(f).to_string_lossy().replace('\\', "/"));
     let labels = t["labels"]["ids"].as_object().into_iter().flatten().filter_map(|(i, l)| Some((i.clone(), l.as_str()?.to_string()))).collect();
-    Some(FighterStats { entity, id, attacks: at("attacks"), hitboxes: at("hitboxes"), labels, whole: declared[&fighter]["whole"] == true })
+    Some(FighterStats { entity, id, attacks: at("attacks"), hitboxes: at("hitboxes"), labels, whole: declared[&fighter]["whole"] == true, fighter })
 }
 
 /// the fighter's own timeline, and each of its labels whose animation the project has renamed (the
@@ -833,6 +833,11 @@ pub fn declared_of(project_dir: &Path) -> Result<std::collections::BTreeMap<Stri
             Ok(hit)
         }).collect()
     };
+    // (what an attack is kept by: the name it is read by, or its own where another of the scripts' has that one)
+    let filed = |d: &ssf2_converter::declared::Declared, anim: &str, whole: bool| -> String {
+        let key = ssf2_converter::abc_parser::normalize_attack_name(anim);
+        if !whole && d.attacks.get(&key).is_some_and(|a| a.source != anim) { anim.to_string() } else { key }
+    };
     let mut out = std::collections::BTreeMap::new();
     for (fighter, at) in t["declared"].as_object().into_iter().flatten() {
         let whole = at["whole"] == true;
@@ -854,11 +859,11 @@ pub fn declared_of(project_dir: &Path) -> Result<std::collections::BTreeMap<Stri
             d.stats = Some(stats);
         }
         if let Some((rel, said)) = read(as_imported, &at["hitboxes"])? {
-            for (anim, list) in said.entries() { d.attacks.entry(ssf2_converter::abc_parser::normalize_attack_name(anim)).or_insert_with(|| AttackData { hitboxes: Vec::new(), stats: Default::default(), source: anim.clone() }).hitboxes = boxes(&rel, whole, list)?; }
+            for (anim, list) in said.entries() { d.attacks.entry(filed(&d, anim, whole)).or_insert_with(|| AttackData { hitboxes: Vec::new(), stats: Default::default(), source: anim.clone() }).hitboxes = boxes(&rel, whole, list)?; }
         }
         if let Some((rel, said)) = read(as_imported, &at["attacks"])? {
             for (anim, stats) in said.entries() {
-                d.attacks.entry(ssf2_converter::abc_parser::normalize_attack_name(anim)).or_insert_with(|| AttackData { hitboxes: Vec::new(), stats: Default::default(), source: anim.clone() }).stats =
+                d.attacks.entry(filed(&d, anim, whole)).or_insert_with(|| AttackData { hitboxes: Vec::new(), stats: Default::default(), source: anim.clone() }).stats =
                     numbers(&rel, anim, whole, stats)?;
             }
         }
@@ -1062,16 +1067,23 @@ fn bundle_in(texts: impl Iterator<Item = (String, String)>, fighter: &str) -> Op
 }
 
 /// an attack put in a package whose project's scripts keep only the numbers of its fighter's: its name, the label it was
-/// copied or renamed from, what the scripts state for it, and whether it takes that label's place
-struct NewAttack { name: String, label: Option<String>, stated: Option<ssf2_converter::abc_parser::AttackData>, instead: bool }
+/// copied or renamed from, what the scripts state for it, whether it takes that label's place, and whether it is put over
+/// one the package has under its name
+struct NewAttack { name: String, label: Option<String>, stated: Option<ssf2_converter::abc_parser::AttackData>, instead: bool, over: bool }
+
+/// the attack called `name`: by the name it is stated under, else by the one it is read by
+fn attack_of<'a>(d: &'a ssf2_converter::declared::Declared, name: &str) -> Option<&'a ssf2_converter::abc_parser::AttackData> {
+    let filed = ssf2_converter::abc_parser::normalize_attack_name(name);
+    d.attacks.values().find(|a| a.source == name).or_else(|| d.attacks.get(&filed).filter(|a| a.source == filed))
+}
 
 /// the attacks the package needs beside its own: those the scripts have more, and those of the fighter's animations that
 /// were renamed or copied and that the scripts never showed
-fn attacks_wanted(dir: &Path, entities: &[(String, Value)], want: &ssf2_converter::declared::Declared, has: &ssf2_converter::declared::Declared, new: &[String]) -> Vec<NewAttack> {
-    use ssf2_converter::abc_parser::normalize_attack_name as filed;
+fn attacks_wanted(dir: &Path, fighter: &str, entities: &[(String, Value)], want: &ssf2_converter::declared::Declared, has: &ssf2_converter::declared::Declared, new: &[String]) -> Vec<NewAttack> {
     let mut labels: std::collections::BTreeMap<String, String> = Default::default();
     let mut renamed = std::collections::BTreeSet::new();
-    if let Some(f) = fighter_stats(dir) {
+    // (the animations are the main fighter's: another's of the package has only what its own scripts say)
+    if let Some(f) = fighter_stats(dir).filter(|f| f.fighter == fighter) {
         for a in entities.iter().filter(|(p, _)| *p == f.entity).flat_map(|(_, e)| e["animations"].as_array().into_iter().flatten()) {
             let own = a["$id"].as_str().and_then(|i| f.labels.get(i));
             if let (Some(name), Some(own)) = (a["name"].as_str(), own) { if name != own { renamed.insert(name.to_string()); } }
@@ -1081,14 +1093,23 @@ fn attacks_wanted(dir: &Path, entities: &[(String, Value)], want: &ssf2_converte
     }
     let mut out: Vec<NewAttack> = new.iter().filter_map(|k| want.attacks.get(k)).map(|a| {
         let label = labels.get(&a.source).cloned();
-        NewAttack { instead: renamed.contains(&a.source) && label.as_ref().is_some_and(|l| !want.attacks.contains_key(&filed(l))), name: a.source.clone(), label, stated: Some(a.clone()) }
+        NewAttack { instead: renamed.contains(&a.source) && label.as_ref().is_some_and(|l| attack_of(want, l).is_none()), name: a.source.clone(), label, stated: Some(a.clone()), over: false }
     }).collect();
-    for (name, label) in labels {
-        if want.attacks.contains_key(&filed(&name)) { continue }
+    for (name, label) in &labels {
+        if out.iter().any(|a| a.name == *name) { continue }
+        let under = attack_of(want, label);
+        if let Some(own) = attack_of(want, name) {
+            // (renamed to a name the package has an attack under, as two that change places are: the scripts' entry came
+            // along where the label's own is gone or is another renamed one's)
+            if renamed.contains(name) && attack_of(has, label).is_some() && (under.is_none() || renamed.contains(label)) {
+                out.push(NewAttack { name: name.clone(), label: Some(label.clone()), stated: Some(own.clone()), instead: under.is_none(), over: true });
+            }
+            continue
+        }
         // (one the scripts showed and show no more was taken out of them)
-        let stated = want.attacks.get(&filed(&label)).cloned();
-        if stated.is_none() && has.attacks.contains_key(&filed(&label)) { continue }
-        out.push(NewAttack { name, label: Some(label), stated, instead: false });
+        let stated = under.cloned();
+        if stated.is_none() && attack_of(has, label).is_some() { continue }
+        out.push(NewAttack { name: name.clone(), label: Some(label.clone()), stated, instead: false, over: false });
     }
     out
 }
@@ -1096,8 +1117,8 @@ fn attacks_wanted(dir: &Path, entities: &[(String, Value)], want: &ssf2_converte
 /// the attacks put in the package's own lists of them (the one the game is handed, and the one the fighter's class
 /// returns), each as the package states the one it was copied from with the numbers of the project's scripts: the
 /// package, what was written, and what was not
-fn attacks_added(swf: Vec<u8>, fighter: &str, want: &ssf2_converter::declared::Declared, new: &[NewAttack]) -> Result<(Vec<u8>, Vec<String>, Vec<String>)> {
-    use ssf2_converter::abc_parser::{normalize_attack_name as filed, BOX_INDEX_KEY};
+fn attacks_added(swf: Vec<u8>, fighter: &str, want: &ssf2_converter::declared::Declared, has: &ssf2_converter::declared::Declared, new: &[NewAttack]) -> Result<(Vec<u8>, Vec<String>, Vec<String>)> {
+    use ssf2_converter::abc_parser::BOX_INDEX_KEY;
     use ssf2_converter::model::declare::Value as Said;
     type Numbers = std::collections::BTreeMap<String, f64>;
     let texts = crate::native_frames::class_texts(&swf)?;
@@ -1124,29 +1145,31 @@ fn attacks_added(swf: Vec<u8>, fighter: &str, want: &ssf2_converter::declared::D
     if sites.is_empty() { return Ok((swf, vec![], refused("whose code works its attacks out"))) }
     let put = |fields: &mut Vec<(String, Said)>, key: &str, v: Said| match fields.iter_mut().find(|(k, _)| k == key) { Some((_, was)) => *was = v, None => fields.push((key.to_string(), v)) };
     // (the numbers over the package's own: one the scripts have no more goes, a flag stays one)
-    let over = |fields: &mut Vec<(String, Said)>, now: &Numbers, was: Option<&Numbers>| {
-        fields.retain(|(k, _)| k == BOX_INDEX_KEY || now.contains_key(k) || was.is_none_or(|w| !w.contains_key(k)));
+    let over = |fields: &mut Vec<(String, Said)>, now: &Numbers, was: &[&Numbers]| {
+        fields.retain(|(k, _)| k == BOX_INDEX_KEY || now.contains_key(k) || !was.iter().any(|w| w.contains_key(k)));
         for (k, n) in now.iter().filter(|(k, _)| *k != BOX_INDEX_KEY) {
             let flag = matches!(fields.iter().find(|(f, _)| f == k), Some((_, Said::Bool(_)))) && (*n == 0.0 || *n == 1.0);
             put(fields, k, if flag { Said::Bool(*n == 1.0) } else { Said::Num(*n) });
         }
     };
     let entry = |list: &Said, a: &NewAttack| -> Option<Said> {
-        let from = list.get(&a.name).or_else(|| list.get(a.label.as_deref()?));
+        let (own, label) = (list.get(&a.name), a.label.as_deref().and_then(|l| list.get(l)));
+        let from = if a.over { label.or(own) } else { own.or(label) };
         if from.is_none() && a.stated.is_none() { return None }
         let mut fields = from.map(|v| v.entries().to_vec()).unwrap_or_default();
         if let Some(stated) = &a.stated {
-            let was = a.label.as_deref().and_then(|l| want.attacks.get(&filed(l)));
-            over(&mut fields, &stated.stats, was.map(|w| &w.stats));
+            // (what the package's own has now: as it was, with the numbers the scripts have for that name)
+            let was: Vec<_> = a.label.as_deref().into_iter().flat_map(|l| [attack_of(want, l), attack_of(has, l).filter(|_| a.over)]).flatten().collect();
+            over(&mut fields, &stated.stats, &was.iter().map(|w| &w.stats).collect::<Vec<_>>());
             let mut boxes = fields.iter().find(|(k, _)| k == "attackBoxes").map(|(_, v)| v.entries().to_vec()).unwrap_or_default();
             let index = |b: &Numbers| b.get(BOX_INDEX_KEY).map(|n| *n as u32);
             let called = |n: u32| if n == 0 { "attackBox".to_string() } else { format!("attackBox{}", n + 1) };
-            let gone: Vec<String> = was.into_iter().flat_map(|w| &w.hitboxes).filter_map(index).filter(|n| !stated.hitboxes.iter().any(|b| index(b) == Some(*n))).map(called).collect();
+            let gone: Vec<String> = was.iter().flat_map(|w| &w.hitboxes).filter_map(index).filter(|n| !stated.hitboxes.iter().any(|b| index(b) == Some(*n))).map(called).collect();
             boxes.retain(|(k, _)| !gone.contains(k));
             for b in &stated.hitboxes {
                 let Some(n) = index(b) else { continue };
                 let mut one = boxes.iter().find(|(k, _)| *k == called(n)).map(|(_, v)| v.entries().to_vec()).unwrap_or_default();
-                over(&mut one, b, was.and_then(|w| w.hitboxes.iter().find(|h| index(h) == Some(n))));
+                over(&mut one, b, &was.iter().filter_map(|w| w.hitboxes.iter().find(|h| index(h) == Some(n))).collect::<Vec<_>>());
                 put(&mut boxes, &called(n), Said::Obj(one));
             }
             if !boxes.is_empty() { put(&mut fields, "attackBoxes", Said::Obj(boxes)); }
@@ -2582,12 +2605,13 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
     }
     // the attacks a project's scripts have more of than the package, or its animations need (once its own code is in)
     for (fighter, has, new) in more_attacks {
-        let new = attacks_wanted(dir, &entities, &declared[&fighter], &has, &new);
+        let new = attacks_wanted(dir, &fighter, &entities, &declared[&fighter], &has, &new);
         if new.is_empty() { continue }
-        let (next, put, not) = attacks_added(swf, &fighter, &declared[&fighter], &new)?;
+        let (next, put, not) = attacks_added(swf, &fighter, &declared[&fighter], &has, &new)?;
         swf = next;
-        // (a renamed one's old entry went with it)
-        if !put.is_empty() { written.not_written.retain(|l| !new.iter().filter(|a| a.instead).filter_map(|a| a.label.as_deref()).any(|k| l.starts_with(&format!("attacks.{}: ", ssf2_converter::abc_parser::normalize_attack_name(k))))); }
+        // (a renamed one's old entry went with it, and one put over another is all there)
+        let settled: Vec<String> = new.iter().flat_map(|a| [a.label.as_ref().filter(|_| a.instead), a.over.then_some(&a.name)]).flatten().map(|n| format!("attacks.{}", ssf2_converter::abc_parser::normalize_attack_name(n))).collect();
+        if !put.is_empty() { written.not_written.retain(|l| !settled.iter().any(|s| l.strip_prefix(s.as_str()).is_some_and(|r| r.is_empty() || r.starts_with([':', '.'])))); }
         media.changed.extend(put);
         media.not_written.extend(not);
     }
@@ -3744,7 +3768,8 @@ pub(crate) mod tests {
         let came = anims(&mine.dir).last().unwrap().clone();
         op(MAIN, json!(["crouch"]), json!({ "into": key(&path) })).unwrap();
         let built = for_ssf2(&mine.project).unwrap();
-        assert!(built.not_written().is_empty(), "{:?}", built.not_written());
+        // (the move's own code asks for its fighter, which an effect's class does not have)
+        assert!(built.not_written().len() == 1 && built.not_written()[0].contains("crouch: its code uses self, which"), "{:?}", built.not_written());
         let again = Imported::new("hero", std::fs::read(&built.path).unwrap(), &[]).copy("across again");
         assert_eq!(anims(&again.dir), [before, vec![came.clone()]].concat());
         assert!(!layers_on(&again.json(MAIN), &came, "IMAGE").is_empty());
@@ -3806,6 +3831,56 @@ pub(crate) mod tests {
         assert_eq!((num(&hits, &["spin", "hitbox0", "damage"]), num(&hits, &["spin", "hitbox0", "effect_id"]), num(&hits, &["spin", "hitbox1"])), (Some(Said::Num(21.0)), Some(Said::Str("effect_hit1".into())), None));
         assert_eq!((num(&hits, &["a_down", "hitbox0", "damage"]), num(&attacks, &["slam", "chargetime_max"])), (Some(Said::Num(6.0)), Some(Said::Num(30.0))));
         assert_eq!((num(&hits, &["twirl", "hitbox0", "damage"]), num(&hits, &["a_air"]), num(&attacks, &["pose"])), (Some(Said::Num(10.0)), None, None));
+    }
+
+    /// moves of a project of numbers that change names with each other, or take one read as another's is, keep all of
+    /// their attacks, and the package's other fighter has none of it
+    #[test]
+    fn a_renamed_move_takes_its_whole_attack_along() {
+        use ssf2_converter::model::declare::Value as Said;
+        let (mut hero, mut rival) = (Fighter::hero(), Fighter::rival());
+        for (damage, name) in [(3, "a"), (6, "a_down"), (9, "a_down"), (10, "a_air")] {
+            let at = hero.attacks.find(&format!("damage: {damage},")).unwrap();
+            let on = at + hero.attacks[at..].find("effect_hit1").unwrap();
+            hero.attacks.replace_range(on..on + "effect_hit1".len(), &format!("effect_{name}"));
+        }
+        rival.attacks = hero.attacks.clone();
+        let root = Scratch::new("renamed numbers");
+        let mut opts = ConvertOptions::new(test_content::write(&root.0.join("from"), "both", &test_content::fighters(&[hero, rival])));
+        opts.output = root.0.join("made");
+        let dir = import_into(opts, true, false).unwrap().project_dir;
+        let project = project_file(&dir).unwrap();
+        let f = fighter_stats(&dir).unwrap();
+        assert_eq!((f.whole, f.fighter.as_str(), f.entity.as_str()), (false, "rival", RIVAL));
+        for (what, name, to) in [("rename", "a_down", "tmp"), ("rename", "a_air", "a_down"), ("rename", "tmp", "a_air"), ("rename", "a", "a_tilt"), ("duplicate", "a_down", "spin")] {
+            crate::trail_view::library_op(&project, &json!({ "op": "animation", "entity": "Rival", "do": what, "name": name, "to": to })).unwrap();
+        }
+        let built = for_ssf2(&project).unwrap();
+        assert!(built.not_written().is_empty(), "{:?}", built.not_written());
+        assert!(!built.media.iter().any(|l| l.contains("hero ")), "{:?}", built.media);
+        let texts = crate::native_frames::class_texts(&swf_of(&std::fs::read(&built.path).unwrap())).unwrap();
+        let list = |fighter: &str| -> Said {
+            let (_, method, said) = bundle_in(texts.iter().map(|(c, t)| (c.clone(), t.clone())), fighter).unwrap();
+            let v = said.iter().find(|s| s.method == method && s.var.is_none()).unwrap().value.get("aData").unwrap().clone();
+            match v { Said::Class(var) => said.iter().rfind(|s| s.var.as_deref() == Some(var.as_str())).unwrap().value.clone(), v => v }
+        };
+        let hit = |l: &Said, name: &str, b: &str| -> Option<(String, f64)> {
+            let b = l.get(name)?.get("attackBoxes")?.get(b)?;
+            Some((match b.get("effect_id")? { Said::Str(s) => s.clone(), _ => return None }, match b.get("damage")? { Said::Num(n) => *n, _ => return None }))
+        };
+        let (hero, rival) = (list("hero"), list("rival"));
+        let is = |e: &str, d: f64| Some((e.to_string(), d));
+        assert_eq!([hit(&rival, "a_down", "attackBox"), hit(&rival, "a_down", "attackBox2")], [is("effect_a_air", 10.0), None]);
+        assert_eq!([hit(&rival, "a_air", "attackBox"), hit(&rival, "a_air", "attackBox2")], [is("effect_a_down", 6.0), is("effect_a_down", 9.0)]);
+        assert_eq!([hit(&rival, "a_tilt", "attackBox"), hit(&rival, "a", "attackBox")], [is("effect_a", 3.0), None]);
+        assert_eq!(hit(&rival, "spin", "attackBox"), is("effect_a_air", 10.0));
+        assert!(hero.get("spin").is_none() && hero.get("a_tilt").is_none() && hit(&hero, "a_down", "attackBox") == is("effect_a_down", 6.0));
+        // (one read by the name another's is keeps its own numbers)
+        let two = declared_of(&dir).unwrap();
+        assert_eq!(two["rival"].attacks["jab1"].source, "a_tilt");
+        crate::trail_view::library_op(&project, &json!({ "op": "animation", "entity": "Rival", "do": "duplicate", "name": "a_tilt", "to": "a" })).unwrap();
+        let two = declared_of(&dir).unwrap();
+        assert_eq!((two["rival"].attacks["jab1"].source.as_str(), two["rival"].attacks["a"].source.as_str()), ("a_tilt", "a"));
     }
 
     /// a new animation of `like`'s on the entity at `path`, its first picture `by` to the right, with `code` on it
@@ -3904,6 +3979,31 @@ pub(crate) mod tests {
         for anim in ["active", "glow"] { let was = seen(&mine.dir, SPARK, anim); assert_eq!(seen(&again.dir, SPARK, anim)[..was.len()], was[..], "{anim}"); }
         let text = &texts(&built)["hero_spark"];
         assert!(text.contains("stop();") && text.contains("gotoAndPlay(\"glow\")"), "{text}");
+        // an effect made shorter, with a new one whose code jumps by number and by label: what ran on the frames it lost runs
+        // no more, the jumps are to the new one's own frames and labels, and what its clip's class has not is said
+        let mine = imported.copy("shorter");
+        let labelled = |e: &mut Value, anim: &str| {
+            let (l, k) = (format!("{anim}-label"), format!("{anim}-label-key"));
+            e["keyframes"].as_array_mut().unwrap().push(json!({ "$id": k, "type": "LABEL", "length": 3, "name": "round", "pluginMetadata": {} }));
+            e["layers"].as_array_mut().unwrap().push(json!({ "$id": l, "name": "Labels", "type": "LABEL", "hidden": false, "locked": false, "keyframes": [k], "pluginMetadata": {} }));
+            e["animations"].as_array_mut().unwrap().iter_mut().find(|a| a["name"] == anim).unwrap()["layers"].as_array_mut().unwrap().push(json!(l));
+        };
+        another(&mine, SPARK, "active", "glow", 4.0, "gotoAndPlay(3); other.gotoAndPlay(3); gotoAndPlay(\"round\");");
+        another(&mine, SPARK, "active", "dim", 5.0, "this.gotoAndStop(\"round\"); gotoAndPlay(9); xframe = \"dim\";");
+        let mut e = mine.json(SPARK);
+        labelled(&mut e, "glow");
+        labelled(&mut e, "dim");
+        stretch(&mut e, "active", -1);
+        mine.put(SPARK, e.to_string());
+        let built = for_ssf2(&mine.project).unwrap();
+        let text = &texts(&built)["hero_spark"];
+        let runs: Vec<(u32, String)> = crate::native_frames::frame_list(text).into_iter().map(|(f, m)| (f, crate::native_frames::method_body(text, &m).unwrap().split_whitespace().collect::<Vec<_>>().join(" "))).collect();
+        // (two frames, one still, three of glow and its last, one still, three of dim and its last)
+        assert_eq!(runs, [(2, "gotoAndPlay(1);"), (4, "gotoAndPlay(6); other.gotoAndPlay(3); gotoAndPlay(\"round\");"), (6, "gotoAndPlay(\"glow\");"), (7, "gotoAndPlay(1);"),
+            (9, "gotoAndStop(\"dim_round\"); gotoAndPlay(17); this.xframe = \"dim\";"), (11, "gotoAndPlay(\"dim\");")].map(|(f, c)| (f, c.to_string())), "{:?}", built.not_written());
+        assert!(built.not_written().iter().any(|n| n.contains("dim: its code uses xframe, which the class of its clip has not")), "{:?}", built.not_written());
+        assert!(built.not_written().iter().any(|n| n.contains("dim: its code goes to frame 9 by number")) && !built.not_written().iter().any(|n| n.contains("glow: its code goes")), "{:?}", built.not_written());
+        assert!(built.media.iter().any(|m| m.contains("its label round is dim_round there")), "{:?}", built.media);
         // a timeline that plays on past its last label
         let imported = hero(&|parts, sources| {
             let root = parts.clips.iter_mut().find(|c| c.class.as_deref() == Some("hero_shot")).unwrap();
@@ -4441,6 +4541,19 @@ pub(crate) mod tests {
             let p = m.points.iter().find(|p| p.name == "my_point").unwrap();
             assert_eq!((p.x.round(), p.y.round(), p.rotation.round(), m.points.len()), (26.0, 13.0, 120.0, 7));
             assert_eq!(rest(&m), rest(&was));
+            // (a new name is what the code asks for it by, and two can change names)
+            let called = |e: &mut Value, l: &str, n: &str| e["layers"].as_array_mut().unwrap().iter_mut().find(|x| x["name"] == l).unwrap()["name"] = json!(n);
+            let (m, _, said, _) = g.export(|e| { called(e, "my_point", "tmp"); called(e, "fifth", "my_point"); called(e, "tmp", "fifth"); called(e, "_2nd", "door"); });
+            let at = |n: &str| m.points.iter().find(|p| p.name == n).map(|p| (p.kind.as_str(), p.x.round(), p.y.round(), p.rotation.round()));
+            assert_eq!((at("fifth"), at("my_point"), at("door"), at("_2nd"), m.points.len()), (Some(("PIVOT_POINT", -65.0, -26.0, 30.0)), Some(("ENTRANCE_POINT", 10.0, 20.0, 270.0)), Some(("GRAB_HOLD_POINT", 39.0, -52.0, 0.0)), None, 8), "{said:?}");
+            assert_eq!(rest(&m), rest(&was));
+        }
+        // one named as a clip's class is, or with a word in it the package's reader goes by, is given another name
+        let g = Ground::new(&Stage::yard().edit(|s| s.id = "yardc".into()));
+        let class = crate::native_frames::class_texts(&swf_of(&g.made.package)).unwrap().into_keys().map(|c| c.rsplit('.').next().unwrap().to_string()).filter(|c| c.contains("terrain")).min().unwrap();
+        let (_, _, said, _) = g.export(|e| for n in [class.as_str(), "my_shadowMask", "light_source"] { point_add(e, n, "PIVOT_POINT", 5.0, 5.0, 0.0); });
+        for (l, n) in [(class.clone(), format!("{class}_2")), ("my_shadowMask".into(), "point".into()), ("light_source".into(), "point_2".into())] {
+            assert!(said.iter().any(|s| s.starts_with(&format!("{l}: added as {n},"))), "{l} {n}: {said:?}");
         }
     }
 

@@ -129,15 +129,16 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
     // THE SOUNDS THE STAGE AND ITS OBJECTS PLAY. A class asks for one by name, and the engine has
     // it because the package it came in carries it. Not shipped, the ask names nothing and the
     // whole stage plays silent: no thwomp landing, no lava, no crystal breaking.
-    let shipped_sounds: std::collections::BTreeSet<String> = (|| {
+    let (shipped_sounds, mut sound_files): (std::collections::BTreeSet<String>, Vec<(String, String)>) = (|| {
         let raw = std::fs::read(&model.source).ok()?;
         let data = crate::ssf::decompress(&raw).ok()?;
         let buf = swf::decompress_swf(&data[..]).ok()?;
         let parsed = swf::parse_swf(&buf).ok()?;
         let audio = lib.join("audio");
         let sounds = crate::sound_extractor::extract_all_sounds(&parsed, &audio, id).ok()?;
-        crate::haxe_gen::generate_sound_entries(&audio, id, &sounds).ok()?;
-        Some(sounds.iter().map(|s| s.name.clone()).collect())
+        let files = crate::sound_extractor::file_names(vec![], crate::sound_extractor::names_of(&sounds));
+        crate::haxe_gen::generate_sound_entries(&audio, id, &files).ok()?;
+        Some((sounds.iter().map(|s| s.name.clone()).collect(), files))
     })().unwrap_or_default();
     // A SOUND A CLASS ASKS FOR THAT ITS OWN PACKAGE DOES NOT CARRY. The game keeps shared packages
     // loaded, and a sound resolves out of them exactly as a class does, so the ones the stage's
@@ -158,15 +159,8 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
                 let mine: Vec<_> = crate::sound_extractor::parse_sounds(&parsed)
                     .into_iter().filter(|e| want.contains(&e.name)).collect();
                 if mine.is_empty() { continue }
-                for e in &mine {
-                    let safe: String = e.name.chars()
-                        .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
-                    if crate::sound_extractor::convert_to_wav(e, &audio.join(format!("{safe}.wav"))).is_ok() {
-                        shipped_sounds.insert(e.name.clone());
-                        want.remove(&e.name);
-                    }
-                }
-                let _ = crate::haxe_gen::generate_sound_entries(&audio, id, &mine);
+                let mine = crate::sound_extractor::put_beside(mine, &mut sound_files, &audio, id);
+                for e in &mine { shipped_sounds.insert(e.name.clone()); want.remove(&e.name); }
                 log::info!("{} sounds came across from the shared '{}' package", mine.len(), pkg.id);
             }
             // and finally the game's own movie, where what its fighters share is kept
@@ -178,16 +172,9 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
                         Ok(crate::sound_extractor::parse_sounds(&p))
                     }) {
                         let mine: Vec<_> = parsed.into_iter().filter(|e| want.contains(&e.name)).collect();
-                        for e in &mine {
-                            let safe: String = e.name.chars()
-                                .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
-                            if crate::sound_extractor::convert_to_wav(e, &audio.join(format!("{safe}.wav"))).is_ok() {
-                                shipped_sounds.insert(e.name.clone());
-                                want.remove(&e.name);
-                            }
-                        }
+                        let mine = crate::sound_extractor::put_beside(mine, &mut sound_files, &audio, id);
+                        for e in &mine { shipped_sounds.insert(e.name.clone()); want.remove(&e.name); }
                         if !mine.is_empty() {
-                            let _ = crate::haxe_gen::generate_sound_entries(&audio, id, &mine);
                             log::info!("{} sounds came across from the game's own movie", mine.len());
                         }
                     }

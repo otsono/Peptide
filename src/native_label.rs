@@ -146,7 +146,7 @@ pub fn add(dir: &Path, swf_bytes: Vec<u8>, record: &Record, timelines: &[Timelin
                 Err(e) => Err(anyhow!("{e:#}")),
                 Ok((_, _, true, false, false)) => Err(anyhow!("its timeline plays on past its last label, so a new one would change it")),
                 Ok((_, model, true, _, bare)) => model.as_ref().map_err(|e| anyhow!("{e}")).and_then(|m| labelled(dir, &mut out, record, root, entity, a, m, &main, *bare, &classes, &mut taken)),
-                Ok((_, model, false, ..)) => ranged(dir, &mut out, record, root, entity, a, model.as_ref().ok().map(|m| &m.0), &main, &mut texts, lengths, copies),
+                Ok((_, model, false, ..)) => ranged(dir, &mut out, record, root, entity, a, model.as_ref().ok().map(|m| &m.0), &main, &classes, &mut texts, lengths, copies),
             };
             let key = (root.entity.to_string(), id.to_string());
             if let Err(e) = done { out.not_written.push(format!("{} {name}: a new animation, not put in the package: {e:#}", root.entity)); out.refused.insert(key); } else { out.made.insert(key); }
@@ -218,7 +218,7 @@ fn labelled(dir: &Path, out: &mut Added, record: &Record, root: &On, entity: &Va
 /// a new animation as a label and frames after the ones its entity's clip has: the clip plays round its own frames,
 /// and the new ones round theirs, unless code sends it from one to the other
 #[allow(clippy::too_many_arguments)]
-fn ranged(dir: &Path, out: &mut Added, record: &Record, root: &On, entity: &Value, a: &Value, model: Option<&Like>, main: &str, texts: &mut HashMap<String, String>, lengths: &mut Vec<Change>, copies: &[Change]) -> Result<()> {
+fn ranged(dir: &Path, out: &mut Added, record: &Record, root: &On, entity: &Value, a: &Value, model: Option<&Like>, main: &str, classes: &HashMap<String, String>, texts: &mut HashMap<String, String>, lengths: &mut Vec<Change>, copies: &[Change]) -> Result<()> {
     let (name, id) = (a["name"].as_str().unwrap_or_default(), a["$id"].as_str().unwrap_or_default());
     let text = texts.get(main).ok_or_else(|| anyhow!("the class of its clip did not read"))?;
     let made = native_frames::method_body(text, main.rsplit('.').next().unwrap_or(main)).unwrap_or_default();
@@ -234,14 +234,26 @@ fn ranged(dir: &Path, out: &mut Added, record: &Record, root: &On, entity: &Valu
     let kept = || record.images.layers.iter().filter(|k| k.entity == root.entity).map(|k| k.step).chain(record.boxes.iter().filter(|k| k.entity == root.entity).map(|k| k.step as usize));
     let spot = image_map::spots(&record.images).into_iter().filter(|s| s.entity == root.entity).find_map(|s| s.at.values().find(|a| a.0 == root.clip).map(|a| (a.2, s.step)));
     let (space, step) = spot.or(model.map(|m| (m.shared, m.step))).unwrap_or(([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], kept().max().unwrap_or(1)));
-    let (frames, labels) = fits(record, root, &line, entity, a, step.max(1))?;
+    let (frames, mut labels) = fits(record, root, &line, entity, a, step.max(1))?;
+    // (a label inside it whose name the clip has already gets one of its own, as a jump goes to the first of a name)
+    labels.retain(|f, l| *f > 0 || l != name);
+    let had: BTreeSet<&str> = line.labels.values().map(String::as_str).chain([name]).collect();
+    let mut renamed: BTreeMap<String, String> = BTreeMap::new();
+    let own: BTreeSet<String> = labels.values().cloned().collect();
+    for l in labels.values_mut().filter(|l| had.contains(l.as_str())) {
+        let free = (1..).map(|n| if n == 1 { format!("{name}_{l}") } else { format!("{name}_{l}_{n}") }).find(|n| !had.contains(n.as_str()) && !own.contains(n)).unwrap_or_default();
+        *l = renamed.entry(l.clone()).or_insert(free).clone();
+    }
+    let lost = native_frames::lost_in(dir, root.entity, (name, id), frames as u32, step.max(1) as u32, classes, main)?;
     let (swf, from) = ssf2_converter::clip_write::add_range(&out.swf, root.clip, name, frames as u16, &labels)?;
-    let (source, methods) = native_frames::range_code(dir, root.entity, (name, id), (line.frames, u32::from(from), frames as u32, step.max(1) as u32), text, main)?;
+    let (source, methods, past) = native_frames::range_code(dir, root.entity, (name, id), (line.frames, u32::from(from), frames as u32, step.max(1) as u32), text, main, &renamed)?;
     let (swf, _) = as3c::into_package(&swf, &[source]).map_err(|e| anyhow!("its code does not compile: {e:#}"))?;
     *texts = native_frames::class_texts(&swf)?;
     out.swf = swf;
     out.code.entry(main.to_string()).or_default().extend(methods);
     out.fresh.push(Fresh { entity: root.entity.to_string(), anim: name.to_string(), clip: root.clip, from, frames, step: step.max(1), space });
-    out.written.push(format!("{} {name}: a label at the end of its own clip, {frames} frame(s). it plays when code sends the clip there, and goes round until its code stops or removes it", root.entity));
+    out.written.push(format!("{} {name}: a label at the end of its own clip, {frames} frame(s). it plays when code sends the clip there, and goes round until its code stops or removes it{}", root.entity, renamed.iter().map(|(l, n)| format!(". its label {l} is {n} there")).collect::<String>()));
+    if !lost.is_empty() { out.not_written.push(format!("{} {name}: its code uses {}, which the class of its clip has not", root.entity, lost.join(", "))); }
+    if !past.is_empty() { out.not_written.push(format!("{} {name}: its code goes to frame {} by number, which it has not", root.entity, past.iter().map(u32::to_string).collect::<Vec<_>>().join(", "))); }
     Ok(())
 }

@@ -664,7 +664,7 @@ the home screen's corner. playing the project:
 - **SSF2 new animations** -- an animation that is none of its entity's imported labels is put in the package, on the
   clip the entity was made from (`source/timelines.json`: a fighter's, a projectile's or an effect's; `native_label::add`). on a
   projectile or an effect it is a run of frames of its own under a new label (`clip_write::add_range`), its code in the
-  clip's class. on a fighter it is a clip of its own. another label whose clip's class read is the model: the new clip is
+  clip's class, jumps by frame number counted from its own first frame. on a fighter it is a clip of its own. another label whose clip's class read is the model: the new clip is
   placed as most are (`clip_write::add_label`: one frame more at the end of the timeline), its class
   is after the clip whose fields and methods its frame scripts use (`native_frames::class_for`), the model's where they use none:
   its fields, its constructor and the methods those and the scripts call, with the new frame scripts

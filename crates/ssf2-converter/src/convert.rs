@@ -1365,7 +1365,7 @@ fn process_character(
             .collect();
         if !want.is_empty() {
             let asked = want.len();
-            let extra = sound_extractor::pull_shared_sounds(&mut want, &sounds_dir, char_name);
+            let extra = sound_extractor::pull_shared_sounds(&mut want, sound_extractor::file_names(vec![], sound_extractor::names_of(&sounds)), &sounds_dir, char_name);
             log::info!("{} of {asked} sounds the character names came from a shared package",
                 extra.len());
             if !want.is_empty() {
@@ -1690,7 +1690,7 @@ fn process_character(
             .collect();
         if !want.is_empty() {
             let asked = want.len();
-            let extra = sound_extractor::pull_shared_sounds(&mut want, &sounds_dir, char_name);
+            let extra = sound_extractor::pull_shared_sounds(&mut want, sound_extractor::file_names(vec![], sound_extractor::names_of(&sounds)), &sounds_dir, char_name);
             log::info!("{} of {asked} sounds what it borrows names came from a shared package", extra.len());
             sounds.extend(extra);
         }

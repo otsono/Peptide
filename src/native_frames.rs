@@ -319,15 +319,29 @@ fn members(text: &str, class: &str) -> BTreeSet<String> {
 /// the clip's class a new animation's frame scripts were written for: the one with the most of what they use, `model` where
 /// it has as much as any. and what they use that others have and it has not
 pub fn class_for(dir: &Path, entity: &str, anim: (&str, &str), frames: u32, step: u32, classes: &HashMap<String, String>, model: &str) -> Result<(String, Vec<String>)> {
+    let has = used_of(dir, entity, anim, frames, step, classes)?;
+    let package = |c: &str| c.rfind('.').map(|i| c[..i].to_string());
+    let best = has.iter().max_by_key(|(c, m)| (m.len(), **c == model, package(c) == package(model), std::cmp::Reverse(**c))).filter(|(_, m)| !m.is_empty()).map_or(model, |(c, _)| c);
+    Ok((best.to_string(), lacking(&has, best)))
+}
+
+/// what the animation's frame scripts use that others of the package's clip classes have and `class` has not
+pub fn lost_in(dir: &Path, entity: &str, anim: (&str, &str), frames: u32, step: u32, classes: &HashMap<String, String>, class: &str) -> Result<Vec<String>> {
+    Ok(lacking(&used_of(dir, entity, anim, frames, step, classes)?, class))
+}
+
+fn lacking(has: &BTreeMap<&str, BTreeSet<String>>, class: &str) -> Vec<String> {
+    let mine = has.get(class).cloned().unwrap_or_default();
+    has.values().flatten().collect::<BTreeSet<_>>().into_iter().filter(|m| !mine.contains(*m)).cloned().collect()
+}
+
+/// of what the animation's frame scripts use, what each of the package's clip classes has
+fn used_of<'a>(dir: &Path, entity: &str, anim: (&str, &str), frames: u32, step: u32, classes: &'a HashMap<String, String>) -> Result<BTreeMap<&'a str, BTreeSet<String>>> {
     let shown = Shown { entity: entity.into(), anim: anim.0.into(), id: anim.1.into(), class: "New".into(), frames: (1..=frames).collect(), step };
     let code = frame_code(dir, &[shown])?.0.remove("New").unwrap_or_default().code;
     let used: BTreeSet<String> = code.values().flatten().flat_map(|c| names_used(c)).collect();
-    let has: BTreeMap<&str, BTreeSet<String>> = classes.iter().filter(|(c, t)| t.contains("addFrameScript(") && method_span(t, c.rsplit('.').next().unwrap_or(c)).is_some())
-        .map(|(c, t)| (c.as_str(), members(t, c).intersection(&used).cloned().collect())).collect();
-    let package = |c: &str| c.rfind('.').map(|i| c[..i].to_string());
-    let best = has.iter().max_by_key(|(c, m)| (m.len(), **c == model, package(c) == package(model), std::cmp::Reverse(**c))).filter(|(_, m)| !m.is_empty()).map_or(model, |(c, _)| c);
-    let mine = has.get(best).cloned().unwrap_or_default();
-    Ok((best.to_string(), has.values().flatten().collect::<BTreeSet<_>>().into_iter().filter(|m| !mine.contains(*m)).cloned().collect()))
+    Ok(classes.iter().filter(|(c, t)| t.contains("addFrameScript(") && method_span(t, c.rsplit('.').next().unwrap_or(c)).is_some())
+        .map(|(c, t)| (c.as_str(), members(t, c).intersection(&used).cloned().collect())).collect())
 }
 
 /// a class for an animation the import did not make, playing its frame scripts over `frames` clip frames:
@@ -414,11 +428,25 @@ pub fn stopped(text: &str, class: &str) -> Result<as3c::Source> {
 
 /// a clip's class with the code of frames put after its own `had` (`clip_write::add_range`): `frames` of the new animation
 /// from frame `from` on, one before them that goes back to the clip's first frame (a clip of one frame stays there), and
-/// one after them that goes back to the new ones' first. and the method each of them runs
-pub fn range_code(dir: &Path, entity: &str, anim: (&str, &str), (had, from, frames, step): (u32, u32, u32, u32), text: &str, class: &str) -> Result<(as3c::Source, BTreeMap<u32, String>)> {
+/// one after them that goes back to the new ones' first. a jump of the animation's own by number is counted from its first
+/// frame, and one to a label is to the name it has here (`renamed`). and the method each of them runs, and the jumps by
+/// number past its last frame
+#[allow(clippy::type_complexity)]
+pub fn range_code(dir: &Path, entity: &str, anim: (&str, &str), (had, from, frames, step): (u32, u32, u32, u32), text: &str, class: &str, renamed: &BTreeMap<String, String>) -> Result<(as3c::Source, BTreeMap<u32, String>, BTreeSet<u32>)> {
     let shown = Shown { entity: entity.into(), anim: anim.0.into(), id: anim.1.into(), class: class.into(), frames: (from + 1..=from + frames).collect(), step };
     let mut code: BTreeMap<u32, String> = frame_code(dir, &[shown])?.0.remove(class).unwrap_or_default().code.into_iter().map(|(f, c)| (f - 1, c.concat())).filter(|(_, c)| !c.trim().is_empty()).collect();
     if ssf2_converter::as3_source::UNREAD.iter().any(|m| code.values().any(|c| c.contains(m))) { return Err(anyhow!("part of its code did not read")) }
+    let mut past = BTreeSet::new();
+    for c in code.values_mut() {
+        *c = ssf2_converter::re!(r#"(^|[^.\w$])((?:this\.)?gotoAnd(?:Play|Stop)\(\s*)(?:(\d+)|"([^"]*)")(\s*[,)])"#).replace_all(c, |m: &regex::Captures| {
+            let to = match (m.get(3).and_then(|n| n.as_str().parse::<u32>().ok()), m.get(4)) {
+                (Some(n), _) => { if n > frames { past.insert(n); } (n + from).to_string() }
+                (_, Some(l)) => format!("\"{}\"", renamed.get(l.as_str()).map_or(l.as_str(), String::as_str)),
+                _ => return m[0].to_string(),
+            };
+            format!("{}{}{to}{}", &m[1], &m[2], &m[5])
+        }).into_owned();
+    }
     code.insert(had, if had == 1 { "stop();".into() } else { "gotoAndPlay(1);".into() });
     code.insert(from + frames, format!("gotoAndPlay(\"{}\");", anim.0));
     let mut made = BTreeMap::new();
@@ -428,8 +456,9 @@ pub fn range_code(dir: &Path, entity: &str, anim: (&str, &str), (had, from, fram
         made.insert(f, m.clone());
         (m, c)
     }).collect();
-    let all: BTreeMap<u32, String> = frame_list(text).into_iter().chain(made.clone()).collect();
-    Ok((as3c::Source { path: format!("{class}.range.as"), text: restated(text, class, &methods, Some(&all))? }, made))
+    // (what ran on frames the clip has no more is not for the new ones)
+    let all: BTreeMap<u32, String> = frame_list(text).into_iter().filter(|(f, _)| *f < had).chain(made.clone()).collect();
+    Ok((as3c::Source { path: format!("{class}.range.as"), text: restated(text, class, &methods, Some(&all))? }, made, past))
 }
 
 /// a class whose constructor lists `frames` beside its own, where it leaves any out

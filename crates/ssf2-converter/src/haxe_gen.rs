@@ -444,7 +444,7 @@ pub fn generate(output_dir: &Path, char_name: &str, char_pascal: &str, data: &Ch
             Some(_) => char_dir.join(format!("library/audio/{}", char_id)),
             None    => char_dir.join("library/audio"),
         };
-        generate_sound_entries(&audio_dir, char_name, sounds)?;
+        generate_sound_entries(&audio_dir, char_name, &crate::sound_extractor::file_names(vec![], crate::sound_extractor::names_of(sounds)))?;
         log::info!("Generated sound entries for {} sounds", sounds.len());
     }
 
@@ -1440,11 +1440,11 @@ pub fn generate_manifest_meta_pub(guid: &str) -> String {
 pub fn generate_sound_entries(
     audio_dir: &Path,
     char_name: &str,
-    sounds: &[crate::sound_extractor::SoundEntry],
+    sounds: &[(String, String)],
 ) -> Result<()> {
     fs::create_dir_all(audio_dir)?;
 
-    for (safe_name, file) in crate::sound_extractor::file_names(sounds) {
+    for (safe_name, file) in sounds {
         if !audio_dir.join(format!("{file}.wav")).exists() { continue; }
 
         // content id = the sound's own name — referenced from CharacterStats

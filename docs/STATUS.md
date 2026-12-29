@@ -3182,7 +3182,7 @@ export"), and SSF2 Live plays that package. what is still missing:
   code sends the fighter to it, and starts as an attack only with an entry of its name in the attack data; the export
   says both. where the fighter's label frames or clips do not all run one code, the new one runs what
   most do, and that is said. refused, and said: a name a label has, a layer another animation is or was on, code that did not read or does not compile. one added to a
-  projectile or an effect goes in the same way, on a clip of its own frames, and is not yet seen played there. one on an entity
+  projectile or an effect goes in the same way, on frames of its own (played in the game on one of kirby's projectiles). one on an entity
   the package has no clip of its own for (a borrowed projectile, a menu entity) is not written.
 - SSF2 has no assists, and SSF2 Live plays a music project as one of no fighter: a stage picks its
   own music.
