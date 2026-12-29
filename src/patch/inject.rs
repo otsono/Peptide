@@ -2086,6 +2086,18 @@ pub(crate) fn inject_error_socket_mirror(
     let fidx = function_index_by_findex(code, tilde_error)
         .ok_or_else(|| anyhow::anyhow!("Tildebugger.error@{tilde_error} not found"))?;
     let scripterr_g = add_string_const(code, "SCRIPTERR: ");
+    // test aid: where each one was thrown, and who was told of it, on the lines after it
+    let mut traces = Vec::new();
+    if std::env::var("PEPTIDE_ERROR_STACK").is_ok_and(|v| v == "1") {
+        let of = Some("haxe._CallStack.$CallStack_Impl_");
+        let text = require_fn(code, "toString", of)?;
+        for name in ["exceptionStack", "callStack"] {
+            let findex = require_fn(code, name, of)?;
+            let at = function_index_by_findex(code, findex).ok_or_else(|| anyhow::anyhow!("{name}@{findex} not found"))?;
+            traces.push((findex, code.functions[at].regs[0].0, name == "exceptionStack", text));
+        }
+    }
+    let list_t = find_type(code, "hl.types.ArrayObj").ok_or_else(|| anyhow::anyhow!("ArrayObj not found"))?;
     let f = &mut code.functions[fidx];
     // reg0 is the error message (String) — prepend runs before the original body touches it.
     let msg_reg = Reg(0);
@@ -2104,6 +2116,23 @@ pub(crate) fn inject_error_socket_mirror(
         Opcode::Call3 { dst: r_ret, fun: RefFun(write_str), arg0: r_out, arg1: r_msg, arg2: r_null }, // 8
         Opcode::Call1 { dst: r_ret, fun: RefFun(flush), arg0: r_out },         // 9
     ];
+    for (findex, arg_t, takes, text) in traces {
+        let t = add_regs(f, &[list_t, if takes { arg_t } else { list_t }]);
+        let (r_list, r_arg) = (Reg(t), Reg(t + 1));
+        let mut say = Vec::new();
+        if takes {
+            say.push(Opcode::Null { dst: r_arg });
+            say.push(Opcode::Call1 { dst: r_list, fun: RefFun(findex), arg0: r_arg });
+        } else {
+            say.push(Opcode::Call0 { dst: r_list, fun: RefFun(findex) });
+        }
+        say.push(Opcode::Call1 { dst: r_name, fun: RefFun(text), arg0: r_list });
+        say.push(Opcode::Call2 { dst: r_msg, fun: RefFun(str_add), arg0: r_msg, arg1: r_name });
+        say.push(Opcode::GetGlobal { dst: r_name, global: RefGlobal(nl_g) });
+        say.push(Opcode::Call2 { dst: r_msg, fun: RefFun(str_add), arg0: r_msg, arg1: r_name });
+        let at = ops.len() - 3;
+        ops.splice(at..at, say);
+    }
     let skip = ops.len() as i32;
     if let Opcode::JNull { offset, .. } = &mut ops[1] { *offset = skip - 1 - 1; }
     insert_ops_front(f, ops);

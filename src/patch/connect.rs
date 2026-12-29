@@ -295,6 +295,8 @@ pub(crate) fn connect_edit(
     let made_player_config_t = fn_ret_type(code, create_player_config)?;
     let mode_config_virt_t = fn_arg_type(code, create_mode, 0)?;
     let start_config_virt_t = fn_arg_type(code, mode_start_match, 1)?;
+    let restart_t = fn_arg_type(code, cleanupmatch_fn, 1)?;
+    let ends_quietly = require_fn(code, "isDebugMatchMode", Some("fraymakers.$Main"))?;
     let match_settings_virt_t = virtual_field_type(code, start_config_virt_t, "matchSettings")?;
     // a new native array of a given element type, and the wrapper the engine's lists are
     let alloc_array_fn = find_native(code, "alloc_array").ok_or_else(|| anyhow::anyhow!("native not found: alloc_array"))?;
@@ -1016,6 +1018,7 @@ pub(crate) fn connect_edit(
     let g_saved_parts = code.globals.len(); code.globals.push(hlbc::types::RefType(ty::array_obj())); // ArrayObj
     // `--versus` force flag: set per-launch by the 'S' dispatch byte (true) vs 's' (false); the
     // mode-select reads it to force versus mode even for a 1-2 player roster.
+    let g_replacing = code.globals.len(); code.globals.push(hlbc::types::RefType(ty::boolean())); // Bool: a match is being closed for the next one
     let g_force_versus = code.globals.len(); code.globals.push(hlbc::types::RefType(ty::boolean())); // Bool
     // resolved assist ref (type 669) stashed from the `s` handler (where the resolve works) so
     // extra players can reuse it — re-resolving an assist mid-match (per-frame) SIGSEGVs.
@@ -1219,6 +1222,7 @@ pub(crate) fn connect_edit(
     // statics object + the factory closure (typed as loadingScreenFactory's function type).
     let ls_regs_base = add_regs(f, &[mc_statics_t, lsf_field_t]);
     let (ls_mc_reg, ls_fac_reg) = (Reg(ls_regs_base), Reg(ls_regs_base + 1));
+    let restart_reg = Reg(add_regs(f, &[restart_t]));
     let (r_done, r_true, r_sock, r_host, r_port, r_out, r_ret, r_ip, r_byte, r_blockf, r_sock2, r_handle, r_c, r_zero) =
         (rr(0), rr(1), rr(2), rr(3), rr(4), rr(5), rr(6), rr(7), rr(8), rr(9), rr(10), rr(11), rr(12), rr(13));
 
@@ -1959,7 +1963,13 @@ pub(crate) fn connect_edit(
     ops.push(Opcode::Field { dst: rr(44), obj: rr(43), field: RefField(cm_field) }); // currentMatch
     let idx_jnocm = ops.len();
     ops.push(Opcode::JNull { reg: rr(44), offset: 0 });                              // none -> skip cleanup
-    ops.push(Opcode::Call1 { dst: r_ret, fun: RefFun(cleanupmatch_fn), arg0: rr(44) });        // cleanupMatch(currentMatch)
+    // closed for the next one: its mode closes too, and doesn't go to character select
+    ops.push(Opcode::Bool { dst: rr(9), value: ValBool(true) });
+    ops.push(Opcode::SetGlobal { global: RefGlobal(g_replacing), src: rr(9) });
+    ops.push(Opcode::Null { dst: restart_reg });                                     // not a restart
+    ops.push(Opcode::Call2 { dst: r_ret, fun: RefFun(cleanupmatch_fn), arg0: rr(44), arg1: restart_reg });
+    ops.push(Opcode::Bool { dst: rr(9), value: ValBool(false) });
+    ops.push(Opcode::SetGlobal { global: RefGlobal(g_replacing), src: rr(9) });
     let idx_after_cleanup = ops.len();
     if let Opcode::JNull { offset, .. } = &mut ops[idx_jnocm] { *offset = idx_after_cleanup as i32 - idx_jnocm as i32 - 1; }
     // ---- create the match mode: createMode({ resource: <mode ref> }) ----
@@ -4689,6 +4699,14 @@ pub(crate) fn connect_edit(
             constant.fields = vec![string, length];
         }
     }
+    // a match closed for the next one closes its mode, where one that ends goes to character select
+    let quiet = function_index_by_findex(code, ends_quietly).ok_or_else(|| anyhow::anyhow!("isDebugMatchMode@{ends_quietly} not found"))?;
+    let said = Reg(add_regs(&mut code.functions[quiet], &[ty::boolean()]));
+    insert_ops_front(&mut code.functions[quiet], vec![
+        Opcode::GetGlobal { dst: said, global: RefGlobal(g_replacing) },
+        Opcode::JFalse { cond: said, offset: 1 },
+        Opcode::Ret { ret: said },
+    ]);
     // every script the game loads is parsed by a parser of its own (see the function)
     if let Err(e) = inject_own_parser(code) {
         eprintln!("inject_own_parser: skipped ({e})");
