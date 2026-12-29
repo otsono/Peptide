@@ -547,9 +547,14 @@ the home screen's corner. playing the project:
 - **SSF2 stage projects** -- a stage opened in the app keeping its code is imported as a package
   of no fighter is (its code, pictures, sounds and clips, kept and exported the same way), with the
   stage conversion's own view of it beside (`stage_view_into`: its entities, art and music, so it
-  opens as a stage). the tag lists those entities with their digests: export leaves them out, and
-  says which were edited, as the stage's layout is the package's code and clips. for Fraymakers it
-  is translated by the stage converter (`for_fraymakers`).
+  opens as a stage). the tag lists those entities with their digests. export writes what was edited of the
+  stage's own into its layout (`layout_write`): each boundary, floor and point is moved with the placement that
+  moves it alone, and the rest is said. the package is read again for this. the view shows four starts and four respawns; the ones the
+  package lacks stand where its first start is, and one moved apart, or a start or respawn added, becomes that
+  player's. any other added point is a hidden clip placed under the layer's name, of type `collision`, with its kind in
+  `point`: the stage's code reads it with `getCollisionBoundary("name")`, and it comes back as the point it was.
+  a project imported before the layout was kept is imported again to one side when its view is edited
+  (`imported_ensure`). for Fraymakers it is translated by the stage converter (`for_fraymakers`).
 - **SSF2 music** -- a package whose code registers a loop point or the song's details converts to a
   Fraymakers music project (`stage_emit::emit_music`): its track as Ogg Vorbis and a `music`
   content of it. kept in its code, it is a package of no fighter.
@@ -656,8 +661,10 @@ the home screen's corner. playing the project:
   defaults, the styles and the textures (`plugins::trails_converted`). a move is matched by the label and clip
   frames each side's `conversion_stats.json` has for it, so a move the conversion parts goes on each part that has a box of the
   trail's kind, and `frames` are counted at the Fraymakers rate.
-- **SSF2 new animations** -- an animation of the fighter's that is none of its imported labels is put in
-  its package (`native_label::add`). another label whose clip's class read is the model: the new clip is
+- **SSF2 new animations** -- an animation that is none of its entity's imported labels is put in the package, on the
+  clip the entity was made from (`source/timelines.json`: a fighter's, a projectile's or an effect's; `native_label::add`). on a
+  projectile or an effect it is a run of frames of its own under a new label (`clip_write::add_range`), its code in the
+  clip's class. on a fighter it is a clip of its own. another label whose clip's class read is the model: the new clip is
   placed as most are (`clip_write::add_label`: one frame more at the end of the timeline), its class
   is after the clip whose fields and methods its frame scripts use (`native_frames::class_for`), the model's where they use none:
   its fields, its constructor and the methods those and the scripts call, with the new frame scripts
@@ -1170,8 +1177,8 @@ the home screen's corner. playing the project:
   other entity, a name taken there gets `_copy`, and its entries in the hitbox and animation stats
   scripts go into the other's scripts. an entry with nowhere to go stays and is said. a copy names what it
   copies, so a paste has it as it is by then. the scripts and trails that name an animation are left alone.
-  a new entity made this way is art alone (`VFX`). an SSF2 package takes a new animation only as a label of
-  its fighter, so there it is copies into the fighter's entity only (`animationsAnywhere`).
+  a new entity made this way is art alone (`VFX`). an SSF2 package takes a new animation only where
+  it has a clip for the entity, so there it is copies into those only (`takesAnimations`).
   on the timeline a click picks one frame and a double click the
   whole keyframe with the frames it holds, cmd adds a keyframe to the
   picked and shift takes the run from the last one picked. they copy and paste in at the

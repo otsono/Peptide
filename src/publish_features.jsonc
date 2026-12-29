@@ -30,8 +30,8 @@
     // a costume stated as colour settings (hue, saturation...) laid over the whole art. a palette
     // here is a list of colours and what each becomes, so a conversion works that out
     "costumeSettings": false,
-    // animations put in any entity, or taken from one into another. a package takes a new one only as a
-    // label of its fighter
+    // animations put in any entity, or taken from one into another. a package takes a new one only
+    // where it has a clip for the entity
     "animationsAnywhere": true,
     // a point on an animation or a stage (where a grab holds, where a fighter enters), set in the editor
     "points": true,
@@ -52,7 +52,8 @@
     "publishForms": true,
     "costumeSettings": true,
     "animationsAnywhere": false,
-    // a grab's hold point is its own grab hold box, and any other point a custom box its code can read
+    // a grab's hold point is its own grab hold box, and any other point a custom box its code can read. on a stage: a
+    // start or a respawn for a player it has none for, or a named clip its code reads the place of
     "points": true,
     "stagePieces": false,
     "manifestLinks": false

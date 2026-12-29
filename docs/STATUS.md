@@ -3135,8 +3135,7 @@ export"), and SSF2 Live plays that package. what is still missing:
 - box edits with no place in the package are reported, not written: a box frame past the end of a
   clip that keeps its length, and one the converter added for Fraymakers (the item box's custom boxes)
   edited (DEVELOPMENT "SSF2 boxes"). a point goes in as a box: a grab's hold point as the
-  package's own grab hold box, any other as a custom box, which it is when the package is imported again. a
-  stage's points are not written.
+  package's own grab hold box, any other as a custom box, which it is when the package is imported again.
 - a picture edit changes the picture everywhere the package shows it: the package keeps one bitmap
   per picture, shared by every clip that places it. two files of the library drawn from one picture
   (two fighters of a package) are one edit: painted apart, one is put in and the other reported.
@@ -3158,8 +3157,10 @@ export"), and SSF2 Live plays that package. what is still missing:
 - the written source names locals `localN` and untyped parameters `argN` (packages carry no
   names for them), and marks a value the decompiler can't read `(/* ? */ null)`. a field the
   class gets from outside the package (a clip's `x`) keeps its `this.`.
-- a stage's boundaries, spawn points and floors are written where the package places each as one piece.
-  reported, not written: its art, a platform added or taken out, its name (which the game has, not the
+- a stage's boundaries, spawn points and floors are written where the package places each as one piece, and a point
+  added to its own animation goes in (DEVELOPMENT "SSF2 stage projects"). played in the game: a start turned to face
+  left, a second start in a target test, and an added point whose place the stage's code reads.
+  reported, not written: its art, any other piece added, a platform taken out, a light the view worked out, the angle of a start, its name (which the game has, not the
   package) and any description (SSF2 shows none).
 - a new SSF2 fighter is played in the game (its moves, landings, grabs and throws, being hit, the
   ledge, its projectile, and its costumes, head and portrait). picking up and throwing items is not
@@ -3181,7 +3182,8 @@ export"), and SSF2 Live plays that package. what is still missing:
   code sends the fighter to it, and starts as an attack only with an entry of its name in the attack data; the export
   says both. where the fighter's label frames or clips do not all run one code, the new one runs what
   most do, and that is said. refused, and said: a name a label has, a layer another animation is or was on, code that did not read or does not compile. one added to a
-  projectile, an effect, a menu entity or the second fighter of a package is not written.
+  projectile or an effect goes in the same way, on a clip of its own frames, and is not yet seen played there. one on an entity
+  the package has no clip of its own for (a borrowed projectile, a menu entity) is not written.
 - SSF2 has no assists, and SSF2 Live plays a music project as one of no fighter: a stage picks its
   own music.
 - SSF2 Live plays a fighter the game ships in that fighter's slot, and lists one it does not have

@@ -516,3 +516,35 @@ fn a_placed_object_that_hurts_is_a_hazard() {
     let [stats] = &stats[..] else { panic!("one object's hits, got {}", stats.len()) };
     assert!(stats.contains("damage: 9, angle: 80, "), "{stats}");
 }
+
+/// a point put into a package: its clip is defined before the one that places it, its class is linked after the code that
+/// has it, and it is there from the first frame, over everything the clip ever shows
+#[test]
+fn a_point_put_in_is_defined_linked_and_placed_in_order() {
+    use ssf2_converter::layout_write;
+    let stage = Stage::plain();
+    let (m, out, _dir) = written(&stage);
+    let was: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(out.join(format!("library/entities/{}.entity", m.id))).unwrap()).unwrap();
+    let mut now = was.clone();
+    let list = |e: &mut serde_json::Value, k: &str, v: serde_json::Value| e[k].as_array_mut().unwrap().push(v);
+    list(&mut now, "layers", serde_json::json!({ "$id": "l", "name": "spot", "type": "POINT", "keyframes": ["k"], "pluginMetadata": { "com.fraymakers.FraymakersMetadata": { "pointType": "PIVOT_POINT" } } }));
+    list(&mut now, "keyframes", serde_json::json!({ "$id": "k", "length": 1, "symbol": "s" }));
+    list(&mut now, "symbols", serde_json::json!({ "$id": "s", "type": "POINT", "x": 13.0, "y": 26.0, "rotation": 0 }));
+    let camera = now["layers"].as_array().unwrap().iter().find(|l| l["name"] == "Camera Box").unwrap()["$id"].clone();
+    now["animations"].as_array_mut().unwrap().iter_mut().find(|a| a["layers"].as_array().unwrap().contains(&camera)).unwrap()["layers"].as_array_mut().unwrap().push("l".into());
+    let plan = layout_write::plan(&layout_write::read(&m, &was), Some(&m), &was, &now);
+    assert!(plan.adds.len() == 1 && plan.moves.is_empty() && plan.not_written.is_empty(), "{plan:?}");
+    let (bytes, _) = layout_write::write(&ssf2_converter::ssf::decompress(&stage.package()).unwrap(), &plan).unwrap();
+    let buf = swf::decompress_swf(&bytes[..]).unwrap();
+    let tags = swf::parse_swf(&buf).unwrap().tags;
+    let links = tags.iter().rposition(|t| matches!(t, swf::Tag::SymbolClass(_))).unwrap();
+    let swf::Tag::SymbolClass(new) = &tags[links] else { unreachable!() };
+    assert!(new.len() == 1 && tags.iter().rposition(|t| matches!(t, swf::Tag::DoAbc2(_))).unwrap() < links && matches!(tags[links + 1], swf::Tag::ShowFrame));
+    let places = |t: &swf::Tag| matches!(t, swf::Tag::PlaceObject(p) if p.action == swf::PlaceObjectAction::Place(new[0].id));
+    let own = tags.iter().position(|t| matches!(t, swf::Tag::DefineSprite(s) if s.id == new[0].id)).unwrap();
+    let (home, clip) = tags.iter().enumerate().find_map(|(i, t)| match t { swf::Tag::DefineSprite(s) if s.tags.iter().any(places) => Some((i, s)), _ => None }).unwrap();
+    let at = clip.tags.iter().position(places).unwrap();
+    let deepest = clip.tags.iter().filter_map(|t| match t { swf::Tag::PlaceObject(p) if !places(t) => Some(p.depth), _ => None }).max().unwrap();
+    assert!(own < home && !clip.tags[..at].iter().any(|t| matches!(t, swf::Tag::ShowFrame)));
+    assert!(matches!(&clip.tags[at], swf::Tag::PlaceObject(p) if p.depth > deepest && p.name.is_some()));
+}

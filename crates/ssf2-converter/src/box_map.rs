@@ -129,7 +129,7 @@ pub fn affine_of(m: &swf::Matrix) -> Affine {
 
 pub fn affine_of_xform(x: &crate::sprite_parser::XframeTransform) -> Affine { [x.a, x.b, x.c, x.d, x.tx, x.ty] }
 
-fn matrix_of(m: &Affine) -> swf::Matrix {
+pub(crate) fn matrix_of(m: &Affine) -> swf::Matrix {
     swf::Matrix {
         a: swf::Fixed16::from_f64(m[0]),
         b: swf::Fixed16::from_f64(m[1]),

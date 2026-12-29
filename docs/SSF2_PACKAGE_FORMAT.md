@@ -157,7 +157,8 @@ read off shipped stages:
 | `terrain` | solid ground |
 | `platform` | drop-through |
 | `l_ledge` / `r_ledge` | ledge grab points |
-| `pN_start` / `pN_spawn` | where player N starts, and where they return |
+| `pN_start` / `pN_spawn` | where player N starts, and where they return (1 to 4) |
+| `collision` | a region the stage's code asks for by the name it is placed under |
 | `light_source`, `itemGen` | the rest of the furniture |
 
 a shipped clip class declares nothing else: one `type` slot, set by a frame script that also hides

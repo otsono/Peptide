@@ -11,6 +11,10 @@ vm.runInContext([...['const ED_BOXES=', 'function edLayerMenu('].map(n=>grab(tex
   ...['function edCan(', 'const PROJ_MANIFEST=', 'const PROJ_FORMS=', 'function projFormOf(', 'function projTests(', 'function projPropsHtml('].map(n=>grab(text.project_palette, n))].join('\n;'), ctx);
 const offered=can=>{ ctx.TRAIL.data.can={ points:can, stagePieces:can, manifestLinks:can }; ctx.edLayerMenu(); return [menu, ctx.projPropsHtml()]; };
 
+// (a package's stage takes a point, and no other new piece)
+ctx.TRAIL.data.can={ points:true, stagePieces:false }; ctx.edLayerMenu();
+['Entrance Point', 'Line Segment', 'Camera Box', 'Death Box'].forEach((l, i)=>assert.strictEqual(menu.includes(l), !i, l));
+
 const [all, settings]=offered(true), [some, few]=offered(false);
 ['Entrance Point', 'Line Segment', 'Camera Box', 'Death Box'].forEach(l=>assert.deepStrictEqual([all.includes(l), some.includes(l)], [true, false], l));
 ['Picture', 'Label', 'Hurt Box'].forEach(l=>assert(all.includes(l)&&some.includes(l), l));

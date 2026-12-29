@@ -2111,6 +2111,13 @@ fn import_again(project_dir: &Path, staging: &Path) -> Result<PathBuf> {
     Ok(made)
 }
 
+/// a stage's view edited in a project imported before what it was made from was kept: each entity of it, and the digest it had
+fn view_unkept(project_dir: &Path, t: &ProjectTag) -> Option<serde_json::Map<String, Value>> {
+    let view = t["stage"]["entities"].as_object().filter(|_| t["stage"]["layout"].is_null() || !project_dir.join("source/view").is_dir())?;
+    let moved = moved_entities(project_dir);
+    view.iter().any(|(p, d)| d.as_str() != Some(digest_of(&crate::places::at(project_dir, moved.get(p).unwrap_or(p))).as_str())).then(|| view.clone())
+}
+
 /// a project imported before its labels, points and where its animations' frames are in the package were kept: the
 /// package is imported again to one side for them, once
 pub fn imported_ensure(project_dir: &Path) -> Result<()> {
@@ -2121,11 +2128,27 @@ pub fn imported_ensure(project_dir: &Path) -> Result<()> {
     let stats_at = crate::places::at(project_dir, "conversion_stats.json");
     let stats = |f: &Path| std::fs::read_to_string(f).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or_default();
     let had = stats(&stats_at);
-    if crate::native_marks::kept(project_dir) && (had["clip_frames"].is_object() || t["labels"].is_null()) { return Ok(()) }
+    let view = view_unkept(project_dir, &t);
+    if view.is_none() && crate::native_marks::kept(project_dir) && (had["clip_frames"].is_object() || t["labels"].is_null()) { return Ok(()) }
     let staging = aside(&std::env::temp_dir(), "peptide-again");
     let done = (|| -> Result<()> {
         let made = import_again(project_dir, &staging)?;
         let fresh = stats(&made.join("conversion_stats.json"));
+        if let Some(view) = view {
+            // (each entity that comes out as it did then; one that does not has nothing to compare an edit with)
+            let stage = ProjectTag::load(&made)["stage"].clone();
+            let kept = project_dir.join("source/view");
+            std::fs::create_dir_all(&kept)?;
+            for (path, _) in view.iter().filter(|(p, d)| stage["entities"][p.as_str()] == **d) {
+                let rel = path.trim_start_matches("library/");
+                let to = kept.join(rel);
+                if let Some(up) = to.parent() { std::fs::create_dir_all(up)?; }
+                std::fs::copy(made.join("source/view").join(rel), to)?;
+            }
+            let mut t = ProjectTag::load(project_dir);
+            t["stage"]["layout"] = if stage["layout"].is_object() { stage["layout"].clone() } else { json!({}) };
+            t.save(project_dir)?;
+        }
         if !had["clip_frames"].is_object() && fresh["clip_frames"].is_object() {
             let mut now = if had.is_object() { had.clone() } else { json!({}) };
             now["clip_frames"] = fresh["clip_frames"].clone();
@@ -2460,8 +2483,11 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
         media.not_written.extend(entities.iter().filter(|(p, _)| !imported.contains_key(p) && !moved.values().any(|m| m == p)).map(|(p, _)| format!("{p}: a new entity, which the package has no place for")));
     }
     // (a stage's layout: each piece the package places moved where the view moved it, any other edit said)
-    let layout: ssf2_converter::layout_write::Layout = serde_json::from_value(ProjectTag::load(dir)["stage"]["layout"].clone()).unwrap_or_default();
-    let mut moves = Vec::new();
+    use ssf2_converter::layout_write;
+    let stage = ProjectTag::load(dir)["stage"].clone();
+    let layout: layout_write::Layout = serde_json::from_value(stage["layout"].clone()).unwrap_or_default();
+    let main = format!("library/entities/{}.entity", stage["id"].as_str().unwrap_or_default());
+    let mut all = layout_write::Plan::default();
     for (path, was) in &view {
         let at = moved.get(path).unwrap_or(path);
         if was.as_str() == Some(digest_of(&crate::places::at(dir, at)).as_str()) { continue }
@@ -2470,12 +2496,19 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
             media.not_written.push(format!("{path}: the stage's layout is not written back to its package"));
             continue
         };
-        let plan = ssf2_converter::layout_write::plan(&layout, &before, &now);
-        moves.extend(plan.moves);
-        media.changed.extend(plan.written.iter().map(|l| format!("{l}: moved")));
-        media.not_written.extend(plan.not_written);
+        // (the stage itself is read again for what its package has a place for. one read with other numbers than it was imported
+        // with keeps the places it has)
+        let plan = if *path != main { layout_write::plan(&Default::default(), None, &before, &now) } else {
+            match ssf2_converter::stage_parser::parse_stage_opts(&source_package(dir)?, false).ok().map(|m| (layout_write::read(&m, &before), m)) {
+                Some((fresh, m)) if layout.layers.is_empty() || (fresh.origin, fresh.scale) == (layout.origin, layout.scale) => layout_write::plan(&fresh, Some(&m), &before, &now),
+                _ => layout_write::plan(&layout, None, &before, &now),
+            }
+        };
+        media.not_written.extend(plan.not_written.iter().cloned());
+        if *path == main { all = plan; }
     }
-    let swf = ssf2_converter::layout_write::write(&added.swf, &moves).context("moving the stage's layout in the package")?;
+    let (swf, put_in) = layout_write::write(&added.swf, &all).context("putting the stage's layout in the package")?;
+    media.changed.extend(all.written.iter().map(|l| format!("{l}: moved")).chain(put_in).chain(all.taken_out.iter().map(|l| format!("{l}: taken out"))));
     painters.extend(shapes.into_iter().map(|(g, s)| (g, (s, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]))));
     // its boxes and its animations' pictures, put back where the package places them (before the
     // clips are set to play, which can make new ones)
@@ -4291,6 +4324,166 @@ pub(crate) mod tests {
         let (bytes, built) = mine.with(&[("library/manifest.json", m.to_string())]);
         assert_eq!(built.media_not, ["yardssf2: SSF2 takes a stage's name from the game, not its package"]);
         assert!(bytes == made.package);
+    }
+
+    /// a point of a stage's view put somewhere, as the editor does it (points drawn as one symbol: this one gets its own)
+    fn point_to(e: &mut Value, layer: &str, x: f64, y: f64, turn: f64) {
+        let key = e["layers"].as_array().unwrap().iter().find(|l| l["name"] == layer).unwrap_or_else(|| panic!("no {layer}"))["keyframes"][0].clone();
+        let shown = e["keyframes"].as_array_mut().unwrap().iter_mut().find(|k| k["$id"] == key).unwrap();
+        let was = std::mem::replace(&mut shown["symbol"], json!(format!("own {layer}")));
+        let mut s = e["symbols"].as_array().unwrap().iter().find(|s| s["$id"] == was).unwrap().clone();
+        (s["$id"], s["x"], s["y"], s["rotation"]) = (json!(format!("own {layer}")), json!(x), json!(y), json!(turn));
+        e["symbols"].as_array_mut().unwrap().push(s);
+    }
+    fn point_add(e: &mut Value, layer: &str, kind: &str, x: f64, y: f64, turn: f64) {
+        let n = e["layers"].as_array().unwrap().len();
+        let first = e["layers"].as_array().unwrap().iter().find(|l| l["name"] == "Camera Box").unwrap()["$id"].clone();
+        e["animations"].as_array_mut().unwrap().iter_mut().find(|a| a["layers"].as_array().unwrap().contains(&first)).unwrap()["layers"].as_array_mut().unwrap().push(json!(format!("l{n}")));
+        e["layers"].as_array_mut().unwrap().push(json!({ "$id": format!("l{n}"), "name": layer, "type": "POINT", "hidden": false, "locked": false, "keyframes": [format!("k{n}")],
+            "pluginMetadata": { "com.fraymakers.FraymakersMetadata": { "pointType": kind, "index": 9 } } }));
+        e["keyframes"].as_array_mut().unwrap().push(json!({ "$id": format!("k{n}"), "type": "POINT", "length": 1, "tweened": false, "tweenType": "LINEAR", "pluginMetadata": {}, "symbol": format!("s{n}") }));
+        e["symbols"].as_array_mut().unwrap().push(json!({ "$id": format!("s{n}"), "type": "POINT", "alpha": 1, "color": "0xff0000", "pluginMetadata": {}, "x": x, "y": y, "rotation": turn }));
+    }
+    fn point_drop(e: &mut Value, layer: &str) { e["layers"].as_array_mut().unwrap().retain(|l| l["name"] != layer); }
+
+    /// a stage project, and what its export says and gives after an edit of its view (the edit is then taken back)
+    struct Ground { made: Imported, mine: Mine, rel: String }
+    impl Ground {
+        fn new(stage: &Stage) -> Ground {
+            let made = Imported::new(&stage.id, stage.package(), &[]);
+            let mine = made.copy(&stage.id);
+            let rel = format!("library/entities/{}.entity", ProjectTag::load(&mine.dir)["stage"]["id"].as_str().unwrap());
+            Ground { made, mine, rel }
+        }
+        fn export(&self, edit: impl FnOnce(&mut Value)) -> (ssf2_converter::StageModel, Vec<u8>, Vec<String>, Vec<String>) {
+            let mut e = self.mine.json(&self.rel);
+            edit(&mut e);
+            let (bytes, built) = self.mine.with(&[(&self.rel, e.to_string())]);
+            let at = test_content::write(&self.mine.root.0.join("again"), &self.made.folder, &bytes);
+            (ssf2_converter::parse_stage_opts(&at, false).unwrap(), bytes, built.media, built.media_not)
+        }
+    }
+    fn beacons(list: &[ssf2_converter::SpawnPoint]) -> Vec<(usize, i64, i64, bool)> { list.iter().map(|b| (b.index, b.x.round() as i64, b.y.round() as i64, b.face_left)).collect() }
+
+    /// a stage whose package has one start: the others the view shows stand for it until one is moved apart or put in,
+    /// which is a start of its own
+    #[test]
+    fn a_player_a_stage_has_no_start_for_gets_one() {
+        let stage = Stage::plain().edit(|s| { s.id = "alone".into(); s.starts.truncate(1); s.spawns.clear(); });
+        let g = Ground::new(&stage);
+        let all: Vec<String> = ["Entrance", "Respawn"].iter().flat_map(|w| (0..4).map(move |i| format!("{w} {i}"))).collect();
+        let (m, bytes, said, not) = g.export(|_| ());
+        assert!(bytes == g.made.package && said.is_empty() && not.is_empty(), "{said:?} {not:?}");
+        assert_eq!((beacons(&m.entrances), m.respawns.len()), (vec![(0, -195, 130, false)], 0));
+        // (all moved together, the one is; it alone, and the rest are said to follow it)
+        let (m, _, said, not) = g.export(|e| for l in &all { point_to(e, l, -100.0, 90.0, 90.0) });
+        assert_eq!((beacons(&m.entrances), said, not), (vec![(0, -100, 90, false)], vec!["Entrance 0: moved".into()], vec![]));
+        let (m, _, said, not) = g.export(|e| point_to(e, "Entrance 0", -100.0, 90.0, 270.0));
+        assert_eq!((beacons(&m.entrances), said), (vec![(0, -100, 90, true)], vec!["Entrance 0: moved".into()]));
+        assert_eq!(not, ["Entrance 1, Entrance 2, Entrance 3: the package has no start for those players, so opened again they are where Entrance 0 is",
+            "Respawn 0, Respawn 1, Respawn 2, Respawn 3: the package has no respawn for those players, so opened again they are where Entrance 0 is"]);
+        // (one of the others moved, and one put in: the first player without)
+        let (m, _, said, not) = g.export(|e| { point_to(e, "Entrance 2", 65.0, 130.0, 270.0); point_to(e, "Respawn 2", 65.0, 130.0, 270.0); point_add(e, "entrancepoint0", "ENTRANCE_POINT", 13.0, 130.0, 90.0); });
+        assert_eq!((beacons(&m.entrances), m.respawns.len()), (vec![(0, -195, 130, false), (1, 13, 130, false), (2, 65, 130, true)], 0));
+        assert_eq!(said, ["Entrance 2: added as player 3's start", "entrancepoint0: added as player 2's start"]);
+        assert_eq!(not, ["Respawn 1: the package has no respawn for that player, so opened again it is where entrancepoint0 is"]);
+        // (a respawn put in, and a made up one taken out)
+        let (m, _, said, not) = g.export(|e| { point_drop(e, "Entrance 3"); point_add(e, "back", "RESPAWN_POINT", 0.0, -100.0, 90.0); });
+        assert_eq!((m.entrances.len(), beacons(&m.respawns)), (1, vec![(0, 0, -100, false)]));
+        assert_eq!((said, not), (vec!["back: added as player 1's respawn".into()], vec!["Entrance 3: taken out, but the view shows a start for each of the four players".into()]));
+        // (and turned some other way, only its side is written)
+        let (m, _, _, not) = g.export(|e| point_to(e, "Entrance 1", 0.0, 0.0, 200.0));
+        assert_eq!((m.entrances[1].face_left, not[0].as_str()), (true, "Entrance 1: only which way it faces is written, not its angle"));
+    }
+
+    /// a point put into a stage that has every start is a clip placed under its name: it comes back as the point it was, its
+    /// place is what the stage's code reads, and nothing else of the stage differs
+    #[test]
+    fn a_point_put_into_a_stage_is_a_clip_its_code_reads() {
+        for named in [false, true] {
+            let stage = Stage::yard().edit(|s| { s.id = if named { "yardb" } else { "yarda" }.into(); s.named = named; });
+            let g = Ground::new(&stage);
+            let (was, bytes, ..) = g.export(|_| ());
+            assert!(bytes == g.made.package);
+            assert_eq!((was.entrances.len(), was.respawns.len()), (4, 4));
+            // (a start's layer taken out and another put in is that start, moved)
+            let (m, _, said, not) = g.export(|e| { point_drop(e, "Entrance 1"); point_add(e, "in", "ENTRANCE_POINT", 100.0, 50.0, 270.0); });
+            assert_eq!((beacons(&m.entrances)[1], m.entrances.len(), m.points.len()), ((1, 100, 50, true), 4, 0));
+            assert!(said == ["in: moved"] && not.is_empty(), "{said:?} {not:?}");
+            let (m, _, said, not) = g.export(|e| point_drop(e, "Entrance 1"));
+            assert!(m.entrances.len() == 4 && said.is_empty() && not == ["Entrance 1: taken out, but the package still places it"], "{said:?} {not:?}");
+
+            let (m, bytes, said, not) = g.export(|e| {
+                point_add(e, "fifth", "ENTRANCE_POINT", 10.0, 20.0, 270.0);
+                point_add(e, "my point", "PIVOT_POINT", -65.0, -26.0, 30.0);
+                for n in ["my point", "ground", "deathBoundary", "p5_start_x", "2nd"] { point_add(e, n, "GRAB_HOLD_POINT", 39.0, -52.0, 0.0); }
+                point_add(e, "lamp", "SHADOW_LIGHT_POINT", 0.0, -650.0, 0.0);
+            });
+            let reads = |l: &str, n: &str| format!("{l}: added as {n}, which the stage's code reads with getCollisionBoundary(\"{n}\")");
+            assert_eq!(said, [reads("fifth", "fifth") + " (the package has a start for each of its four players)", reads("my point", "my_point"), reads("my point (2)", "my_point__2_"),
+                reads("ground", "ground_point"), reads("deathBoundary", "deathBoundary_point"), reads("p5_start_x", "p5_start_x"), reads("2nd", "_2nd"), reads("lamp", "lamp")]);
+            assert!(not.is_empty(), "{not:?}");
+            let points: Vec<(String, String, i64, i64, i64)> = m.points.iter().map(|p| (p.name.clone(), p.kind.clone(), p.x.round() as i64, p.y.round() as i64, p.rotation.round() as i64)).collect();
+            assert_eq!(points[..2], [("fifth".into(), "ENTRANCE_POINT".into(), 10, 20, 270), ("my_point".into(), "PIVOT_POINT".into(), -65, -26, 30)]);
+            assert!(points[2..7].iter().all(|p| (p.2, p.3, p.4) == (39, -52, 0)) && points[7].1 == "SHADOW_LIGHT_POINT", "{points:?}");
+            let rest = |m: &ssf2_converter::StageModel| format!("{:?} {:?} {:?} {:?} {:?} {:?} {:?}", m.platforms, m.death_box, m.camera_box, beacons(&m.entrances), beacons(&m.respawns), m.ledges, m.hazards);
+            assert_eq!(rest(&m), rest(&was));
+            let at = m.named_boxes["my_point"];
+            assert_eq!(((at.x + at.w / 2.0).round(), (at.y + at.h / 2.0).round()), (-65.0, -26.0));
+            // the package opened again: the points are layers, and stay as they are unless edited
+            let again = Imported::new("again", bytes, &[]);
+            let mine = again.copy("again");
+            let g = Ground { rel: format!("library/entities/{}.entity", ProjectTag::load(&mine.dir)["stage"]["id"].as_str().unwrap()), made: again, mine };
+            let (_, bytes, said, not) = g.export(|_| ());
+            assert!(bytes == g.made.package && said.is_empty() && not.is_empty());
+            let (m, _, said, not) = g.export(|e| { point_to(e, "my_point", 26.0, 13.0, 120.0); point_drop(e, "ground_point"); });
+            assert!(said == ["my_point: moved", "ground_point: taken out"] && not.is_empty(), "{said:?} {not:?}");
+            let p = m.points.iter().find(|p| p.name == "my_point").unwrap();
+            assert_eq!((p.x.round(), p.y.round(), p.rotation.round(), m.points.len()), (26.0, 13.0, 120.0, 7));
+            assert_eq!(rest(&m), rest(&was));
+        }
+    }
+
+    /// what a stage's package has no place for is said: a point on another animation than the stage's own, a floor
+    #[test]
+    fn what_a_stage_cannot_take_is_said() {
+        let g = Ground::new(&Stage::plain().edit(|s| s.id = "bounds".into()));
+        let (_, bytes, said, not) = g.export(|e| {
+            point_add(e, "off", "PIVOT_POINT", 0.0, 0.0, 0.0);
+            let l = e["layers"].as_array().unwrap().last().unwrap()["$id"].clone();
+            for a in e["animations"].as_array_mut().unwrap() { a["layers"].as_array_mut().unwrap().retain(|x| *x != l); }
+            e["animations"].as_array_mut().unwrap().last_mut().unwrap()["layers"].as_array_mut().unwrap().push(l);
+            point_add(e, "Floor 9", "PIVOT_POINT", 0.0, 0.0, 0.0);
+            let floor = e["layers"].as_array_mut().unwrap().last_mut().unwrap();
+            (floor["type"], floor["pluginMetadata"]) = (json!("LINE_SEGMENT"), json!({}));
+            point_to(e, "Shadow Light 0", 1.0, 2.0, 0.0);
+        });
+        assert!(bytes == g.made.package && said.is_empty());
+        assert_eq!(not, ["off: added, but only the stage's own animation takes points", "Shadow Light 0: the package has no light there, so the view works one out",
+            "Floor 9: added, but the only new pieces a stage's package takes are points"]);
+    }
+
+    /// a stage project imported before its layout was kept is read again when its view is edited, once, and not before
+    #[test]
+    fn an_older_stage_project_takes_points_too() {
+        let g = Ground::new(&Stage::plain().edit(|s| s.id = "older".into()));
+        let old = || { let mut t = ProjectTag::load(&g.mine.dir); t["stage"].as_object_mut().unwrap().remove("layout"); t.save(&g.mine.dir).unwrap(); let _ = std::fs::remove_dir_all(g.mine.dir.join("source/view")); };
+        old();
+        let bytes = std::fs::read(for_ssf2(&g.mine.project).unwrap().path).unwrap();
+        assert!(bytes == g.made.package && !g.mine.dir.join("source/view").exists());
+        let (m, _, said, not) = g.export(|e| { point_to(e, "Respawn 1", 0.0, -130.0, 90.0); point_add(e, "here", "PIVOT_POINT", 0.0, 0.0, 0.0); });
+        assert!(said.len() == 2 && not.is_empty(), "{said:?} {not:?}");
+        assert_eq!((beacons(&m.respawns)[1], m.points.len()), ((1, 0, -130, false), 1));
+        // (made another way than it would be now: nothing to hold an edit against)
+        old();
+        let mut t = ProjectTag::load(&g.mine.dir);
+        t["stage"]["entities"][g.rel.as_str()] = json!("0");
+        t.save(&g.mine.dir).unwrap();
+        for _ in 0..2 {
+            let (_, bytes, _, not) = g.export(|e| point_to(e, "Respawn 1", 0.0, -130.0, 90.0));
+            assert!(bytes == g.made.package && not == [format!("{}: the stage's layout is not written back to its package", g.rel)], "{not:?}");
+            assert!(ProjectTag::load(&g.mine.dir)["stage"]["layout"].is_object());
+        }
     }
 
     /// a fighter renamed in a project kept in SSF2 code is renamed in its package: the package reads

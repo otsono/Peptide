@@ -882,8 +882,9 @@
 
   // ── THE RAIL: the stage's tools for a thumb, lit as the toolbar's own are
   function phRailSync(){ const r=$("ph-rail"); if(!r) return; const on=(k, v)=>{ const b=r.querySelector('[data-r="'+k+'"]'); if(b) b.classList.toggle("on", !!v); };
-    on("onion", TRAIL.onion); on("grid", TRAIL.grid); on("line", PH.line); on("tilt", PH.tilt); const st=stageOpen(); if(!st&&PH.line) PH.line=false;
-    r.querySelectorAll("[data-st]").forEach(b=>{ b.style.display=st?"":"none"; }); const u=r.querySelector('[data-r="undo"]'), hu=$("hist-undo"); if(u&&hu) u.disabled=hu.disabled; }
+    on("onion", TRAIL.onion); on("grid", TRAIL.grid); const st=stageOpen(), ln=st&&edCan("stagePieces"); if(!ln&&PH.line) PH.line=false;
+    on("line", PH.line); on("tilt", PH.tilt);
+    r.querySelectorAll("[data-st]").forEach(b=>{ b.style.display=(b.dataset.r==="line"?ln:st)?"":"none"; }); const u=r.querySelector('[data-r="undo"]'), hu=$("hist-undo"); if(u&&hu) u.disabled=hu.disabled; }
 
   // ── THE STRIP: the timeline, held upright, is a strip of the move's own frames, the one shown in the middle under the
   // playhead. a drag scrubs through them (a flick carries on and slows), a tap goes to the frame tapped; under the

@@ -5241,6 +5241,8 @@ pub struct ClipRole {
     /// The children the clip hides on its first frame (`self.ground.visible = false`): drawn in
     /// the file, never shown by the game.
     pub hidden_children: Vec<String>,
+    /// What kind of point it marks (`self.point = "PIVOT_POINT"`), in the stage view's own words.
+    pub point: Option<String>,
 }
 
 /// Every clip class in the package that declares a role, keyed by class name (local, no namespace).
@@ -5261,6 +5263,7 @@ pub(crate) fn declared_clip_roles(abc: &AbcFile) -> std::collections::BTreeMap<S
     let start_re = crate::re!(r"self\.startIndex = (\d+)");
     let fall_re = crate::re!(r"self\.fallthrough = (true|false)");
     let fg_re = crate::re!(r#"self\.foreground = "([^"]+)""#);
+    let point_re = crate::re!(r#"self\.point = "([A-Z_]+)""#);
     let mut out = std::collections::BTreeMap::new();
     for class in &abc.classes {
         let mut role = ClipRole::default();
@@ -5285,6 +5288,7 @@ pub(crate) fn declared_clip_roles(abc: &AbcFile) -> std::collections::BTreeMap<S
             if let Some(c) = start_re.captures(&code) { role.start_index = c[1].parse().unwrap_or(0); }
             if let Some(c) = fall_re.captures(&code) { role.fallthrough = Some(&c[1] == "true"); }
             if let Some(c) = fg_re.captures(&code) { role.foreground = Some(c[1].to_string()); }
+            if let Some(c) = point_re.captures(&code) { role.point = Some(c[1].to_string()); }
             if let Some(c) = bounce_speed_re.captures(&code) {
                 let speed = c[1].to_string();
                 let label = bounce_frame_re.captures(&code).map(|l| l[1].to_string())
@@ -5295,7 +5299,7 @@ pub(crate) fn declared_clip_roles(abc: &AbcFile) -> std::collections::BTreeMap<S
                 role.class_api = Some(c[1].rsplit('.').next().unwrap_or(&c[1]).to_string());
             }
         }
-        if role.kind.is_empty() && role.class_api.is_none() && !role.starts_hidden && !role.no_drop_through && role.bounce.is_none() && role.x_influence.is_none() && role.sync_platform.is_none() && role.decel_friction.is_none() && role.class_name.is_none() && role.foreground.is_none() && role.hidden_children.is_empty() { continue }
+        if role.kind.is_empty() && role.class_api.is_none() && !role.starts_hidden && !role.no_drop_through && role.bounce.is_none() && role.x_influence.is_none() && role.sync_platform.is_none() && role.decel_friction.is_none() && role.class_name.is_none() && role.foreground.is_none() && role.hidden_children.is_empty() && role.point.is_none() { continue }
         let local = class.name.rsplit('.').next().unwrap_or(&class.name).to_string();
         out.insert(local, role);
     }
