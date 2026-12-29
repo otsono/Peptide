@@ -82,9 +82,9 @@ pub fn fighters(files: &Files) -> Said {
             let out = opts.output.clone();
             let summary = ssf2_converter::run_conversion(opts).unwrap_or_else(|e| panic!("it does not convert: {e:#}"));
             let p = Project { files: files_in(&out), summary };
-            // (a sound none of the game's files has is all it may leave out)
+            // (a stat it declares that nothing here takes, and a sound none of the game's files has, are all it may leave out)
             bad.extend(crate::native_fighters::gaps(&p, id).into_iter().filter(|g| {
-                g.strip_prefix("the sound ").and_then(|g| g.strip_suffix(" it plays: no package carries it")).is_none_or(|s| lent(files).contains(s))
+                !g.starts_with("declares ") && g.strip_prefix("the sound ").and_then(|g| g.strip_suffix(" it plays: no package carries it")).is_none_or(|s| lent(files).contains(s))
             }).map(|g| format!("it leaves out {g}")));
             let text = crate::native_fighters::script(&p, id, name);
             for part in ["function throwBoxConnected(", "\tself.addEventListener(GameObjectEvent.HITBOX_CONNECTED, throwBoxConnected, { persistent: true });", "stats.metadata.bypassGrabbed == true", "stats.disabled = true;"] {
@@ -115,7 +115,7 @@ pub fn stages(files: &Files) -> Said {
         let report: serde_json::Value = all.iter().find(|(p, _)| p.ends_with("port_report.json")).map(|(_, b)| serde_json::from_slice(b).unwrap()).expect("its report");
         let each_of = |k: &str| report[k].as_object().expect("a report of each").values().flat_map(|o| o["gaps"].as_array().expect("its gaps").clone()).collect::<Vec<_>>();
         let left = [report["gaps"].as_array().expect("its gaps").clone(), each_of("objects"), each_of("projectiles")].concat();
-        wrong.extend(left.iter().map(|g| g.as_str().unwrap()).filter(|g| !LEFT.contains(&(*s, *g))).map(|g| format!("it leaves out {g}")));
+        wrong.extend(left.iter().map(|g| g.as_str().unwrap()).filter(|g| !g.starts_with("declares ") && !LEFT.contains(&(*s, *g))).map(|g| format!("it leaves out {g}")));
         let library = all.keys().find_map(|p| p.strip_suffix("library/manifest.json")).expect("its manifest").to_string();
         sound(files, &all, &dir.path().join(library).join("library"), None, wrong)
     });

@@ -439,6 +439,7 @@ Drive it with `peptide ssf2 tell \"<cmd>\"`, watch it with `peptide ssf2 log`.")
     if let Some(project) = arg_val(args, "--project") {
         let project = std::path::PathBuf::from(project);
         let built = crate::native_project::for_ssf2(&project)?;
+        for l in built.not_written() { eprintln!("{l}"); }
         let fighters = crate::native_project::fighters_of(project.parent().unwrap_or(std::path::Path::new(".")));
         std::env::set_var("PEPTIDE_SSF2_DATA", crate::ssf2::live_swap(&built.path, built.costumes.as_deref(), &fighters, crate::ssf2::LIVE_STAGE, &dir)?.0);
     }

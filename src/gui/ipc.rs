@@ -575,7 +575,7 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
                     let _ = px2.send_event(Ev::Js(format!("window.onTrailErrors && onTrailErrors({})", crate::trail_engine::script_errors())));
                     return;
                 }
-                let call = match what { "rec" => "onTrailRec", "roll" => "onTrailRoll", "line" => "onTrailLine", "hand" => "onTrailHand", "hit" => "onTrailHit", "clip" => "onTrailClip", "tags" => "onTrailTags", "draft" => "onTrailDraft", _ => "onTrailNote" };
+                let call = match what { "rec" => "onTrailRec", "roll" => "onTrailRoll", "line" => "onTrailLine", "hand" => "onTrailHand", "hit" => "onTrailHit", "clip" => "onTrailClip", "tags" => "onTrailTags", "draft" => "onTrailDraft", "left" => "onTrailLeft", _ => "onTrailNote" };
                 let _ = px2.send_event(Ev::Js(format!("window.{call} && {call}({})", js_str(m))));
             });
             match crate::trail_engine::live_start(std::path::Path::new(project), &req["batch"], name, file, &mut note, each) {

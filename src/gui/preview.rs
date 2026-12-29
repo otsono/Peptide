@@ -338,8 +338,8 @@ fn trail_updated(project: &std::path::Path) -> serde_json::Value {
 /// The trail viewer's Save and Reload: write the edit the page sent into the open project (Save
 /// only), then read the project again so the page shows what the files now say.
 /// A change to the library's own files from the editor (`trail_view::library_op`), then the
-/// project read again. Asking how many places name a file answers with that count instead, and
-/// an import with no files named asks which.
+/// project read again. Asking how many places name a file, or for every script to check, answers with
+/// that instead, and an import with no files named asks which.
 pub(super) fn library_trail_view(json: &str, proxy: &EventLoopProxy<Ev>) {
     let fail = |e: String| { let _ = proxy.send_event(Ev::Js(format!("window.onTrailViewError && onTrailViewError({})", js_str(&e)))); };
     let Ok(req) = serde_json::from_str::<serde_json::Value>(json) else { return fail("the page sent a change that could not be read".into()) };
@@ -349,6 +349,13 @@ pub(super) fn library_trail_view(json: &str, proxy: &EventLoopProxy<Ev>) {
         let path = op["path"].as_str().unwrap_or("");
         match crate::trail_view::file_references(&project, path) {
             Ok(n) => { let _ = proxy.send_event(Ev::Js(format!("window.onTrailRefs && onTrailRefs({}, {n})", js_str(path)))); }
+            Err(e) => fail(e),
+        }
+        return;
+    }
+    if op["op"] == "scripts" {
+        match crate::trail_view::scripts_json(&project) {
+            Ok(all) => { let _ = proxy.send_event(Ev::Js(format!("window.onTrailScripts && onTrailScripts({all})"))); }
             Err(e) => fail(e),
         }
         return;
@@ -531,6 +538,19 @@ impl SaveLock {
 }
 impl Drop for Saving { fn drop(&mut self) { SAVING.set(SAVING.get() - 1); } }
 
+/// what the export of an SSF2 project did, and a line for each folder it left out and each edit its package has not got
+fn ssf_exported(out: &crate::native_project::Exported) -> (String, Vec<String>) {
+    let built = &out.built;
+    (format!("exported {}{}{}{}{}{}{}", out.wrote.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(", "),
+        if built.labels.is_empty() { String::new() } else { format!(", label(s) renamed: {}", built.labels.join(", ")) },
+        if built.played.is_empty() { String::new() } else { format!(", {} nested clip(s) set to play or blend as set", built.played.len()) },
+        if built.code.is_empty() { String::new() } else { format!(", its own code: {}", built.code.join(", ")) },
+        if built.boxes.is_empty() { String::new() } else { format!(", {} box(es) put back", built.boxes.len()) },
+        match &built.costumes { Some(t) => format!(", {} colour(s) put in the costume table beside it ({})", built.colours.len(), t.file_name().and_then(|n| n.to_str()).unwrap_or("")), None => String::new() },
+        if built.media.is_empty() { String::new() } else { format!(", {} picture(s) and sound(s) put in", built.media.len()) }),
+     out.skipped.iter().cloned().chain(built.not_written()).collect())
+}
+
 /// returns whether the project's files were saved
 pub(super) fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>) -> bool {
     let _save_guard = SAVE_LOCK.lock();
@@ -549,24 +569,15 @@ pub(super) fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>
     crate::native_project::opened(&project);
     let ssf2 = project.parent().is_some_and(|d| crate::native_project::native_of(d) == crate::native_project::Native::Ssf2);
     let mut exported = "null".to_string();
+    // (what of the project the export has not got, a line each)
+    let mut warnings: Vec<String> = Vec::new();
     // (an export that fails after its save went through answers with the project all the same, as it was saved)
     let mut export_error = "null".to_string();
     // (a quick export goes to every folder the project lists, and asks nothing)
     let everywhere = req["everywhere"] == true;
     if req["export"].as_bool() == Some(true) && ssf2 {
         let said = match crate::native_project::export_ssf(&project, everywhere) {
-            Ok(crate::native_project::Exported { wrote, skipped, built }) => format!("exported {}{}{}{}{}{}{}{}{}{}{}{}", wrote.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(", "),
-                if skipped.is_empty() { String::new() } else { format!(" ({})", skipped.join("; ")) },
-                if built.labels.is_empty() { String::new() } else { format!(", label(s) renamed: {}", built.labels.join(", ")) },
-                if built.played.is_empty() { String::new() } else { format!(", {} nested clip(s) set to play or blend as set", built.played.len()) },
-                if built.code.is_empty() { String::new() } else { format!(", its own code: {}", built.code.join(", ")) },
-                if built.boxes.is_empty() { String::new() } else { format!(", {} box(es) put back", built.boxes.len()) },
-                if built.boxes_not.is_empty() { String::new() } else { format!(" ({} box edit(s) the package has no place for: {})", built.boxes_not.len(), built.boxes_not.join(", ")) },
-                match &built.costumes { Some(t) => format!(", {} colour(s) put in the costume table beside it ({})", built.colours.len(), t.file_name().and_then(|n| n.to_str()).unwrap_or("")), None => String::new() },
-                if built.colours_not.is_empty() { String::new() } else { format!(" ({} colour edit(s) not written: {})", built.colours_not.len(), built.colours_not.join(", ")) },
-                if built.media.is_empty() { String::new() } else { format!(", {} picture(s) and sound(s) put in", built.media.len()) },
-                if built.media_not.is_empty() { String::new() } else { format!(" ({} not written: {})", built.media_not.len(), built.media_not.join(", ")) },
-                if built.written.not_written.is_empty() { String::new() } else { format!(" ({} change(s) the package has no value of its own for: {})", built.written.not_written.len(), built.written.not_written.join(", ")) }),
+            Ok(out) => { let (said, left) = ssf_exported(&out); warnings = left; said }
             Err(e) => { export_error = js_str(&e.to_string()); String::new() }
         };
         if !said.is_empty() {
@@ -577,8 +588,7 @@ pub(super) fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>
         let mut argv = vec!["--project".to_string(), project.display().to_string()];
         if everywhere { argv.push("--everywhere".into()); }
         let said = match crate::pack::pack(&argv) {
-            Ok(warnings) => format!("exported {} to its publish folders{}", project.file_name().and_then(|n| n.to_str()).unwrap_or(""),
-                if warnings.is_empty() { String::new() } else { format!(" ({} warnings: {})", warnings.len(), warnings.join("; ")) }),
+            Ok(warned) => { warnings = warned; format!("exported {} to its publish folders", project.file_name().and_then(|n| n.to_str()).unwrap_or("")) }
             Err(e) => { export_error = js_str(&e.to_string()); String::new() }
         };
         if !said.is_empty() {
@@ -594,7 +604,7 @@ pub(super) fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>
     let updated = if keep { serde_json::Value::Null } else { trail_updated(&project) };
     match crate::trail_view::view_have(&project, true, &also, &have_of(&req)) {
         Ok(view) => {
-            let _ = proxy.send_event(Ev::Js(format!("window.onTrailView && onTrailView({view}, {{ keep: {keep}, saved: {saved}, exported: {exported}, exportError: {export_error}, updated: {updated} }})")));
+            let _ = proxy.send_event(Ev::Js(format!("window.onTrailView && onTrailView({view}, {{ keep: {keep}, saved: {saved}, exported: {exported}, exportWarnings: {}, exportError: {export_error}, updated: {updated} }})", serde_json::json!(warnings))));
             wrote.get()
         }
         Err(e) => fail(e),
@@ -830,6 +840,26 @@ mod stage_tests {
         let stats = "{\n\tspriteContent: self.getResource().getContent(\"bf\"),\n\tanimationId: \"stage\",\n\tcamera: {\n\t\tbackgrounds: [{\n\t\t\tspriteContent: self.getResource().getContent(\"sky\"),\n\t\t\tanimationId: \"far\",\n\t\t\txPanMultiplier: 0.25\n\t\t}]\n\t}\n}";
         let found = stage_sprites(stats);
         assert_eq!(found, vec![(Some("bf".into()), Some("stage".into()), None), (Some("sky".into()), Some("far".into()), Some(0.25))]);
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+
+    /// what an export has not got is told apart from what it did, and an unedited project has nothing of the kind
+    #[test]
+    fn what_an_export_leaves_out_is_a_line_each() {
+        let mine = crate::native_project::tests::hero().copy("export-said");
+        let mut out = crate::native_project::Exported { wrote: vec!["hero.ssf".into()], skipped: vec![], built: crate::native_project::for_ssf2(&mine.project).unwrap() };
+        let (as_it_was, none) = ssf_exported(&out);
+        assert!(as_it_was.starts_with("exported hero.ssf") && none.is_empty(), "{as_it_was} {none:?}");
+        out.skipped.push("./build was skipped".into());
+        out.built.boxes_not.push("jab: hurtbox0".into());
+        out.built.media_not.push("hit.png".into());
+        let (said, left) = ssf_exported(&out);
+        assert_eq!((said, left.len()), (as_it_was, 3));
+        for (line, named) in left.iter().zip(["./build", "jab: hurtbox0", "hit.png"]) { assert!(line.contains(named), "{left:?}"); }
     }
 }
 

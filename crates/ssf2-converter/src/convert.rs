@@ -93,8 +93,46 @@ pub struct ConversionSummary {
     pub log_blocks: Vec<serde_json::Value>,
     /// Tier-1 validation warnings collected across all characters (also logged).
     pub warnings: Vec<String>,
+    /// What the source does that the project does not, each thing once ([`left_out`]).
+    pub left_out: Vec<String>,
     /// What the content uses that no package given to the conversion carries.
     pub missing: Missing,
+}
+
+/// What a finished project's `port_report.json` says it leaves out of its source, worded for a
+/// person: each thing once, with where it is, or in how many places, but for what `missing` names.
+pub fn left_out(project: &Path, missing: &Missing) -> Vec<String> {
+    let Some(report) = fs::read(project.join("port_report.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else { return Vec::new() };
+    let texts = |v: &serde_json::Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|g| g.as_str().map(str::to_string)).collect() };
+    let mut all: Vec<(String, String)> = texts(&report["gaps"]).into_iter().map(|g| (g, String::new())).collect();
+    for (name, gaps) in report["projectile_gaps"].as_object().into_iter().flatten() { all.extend(texts(gaps).into_iter().map(|g| (g, name.clone()))); }
+    for (name, why) in report["items_without_own_code"].as_object().into_iter().flatten() { all.push((format!("its own code is not written: {}", why.as_str().unwrap_or_default()), name.clone())); }
+    // (a stage's: each object it places, and each thing they fire)
+    for list in ["objects", "projectiles"] {
+        for (name, o) in report[list].as_object().into_iter().flatten() { all.extend(texts(&o["gaps"]).into_iter().map(|g| (g, name.clone()))); }
+    }
+    let mut said: Vec<(String, Vec<String>)> = Vec::new();
+    for (gap, place) in all {
+        // (an object that is not written says why itself)
+        if gap.ends_with("(its gaps say why)") { continue }
+        if missing.borrowed.iter().any(|b| gap.contains(&format!("the sound {b} it plays")) || gap.contains(&format!("the effect {b} it shows"))) { continue }
+        let text = crate::re!(r", which has no row in \w+\.jsonc").replace_all(&gap.replacen("not ported: ", "", 1), ", which Fraymakers has nothing for")
+            .replace("this engine's", "Fraymakers'").replace("this engine", "Fraymakers");
+        match said.iter_mut().find(|(t, _)| *t == text) { Some((_, places)) => places.push(place), None => said.push((text, vec![place])) }
+    }
+    said.into_iter().map(|(text, places)| match places.as_slice() {
+        [one] if one.is_empty() => text,
+        [one] => format!("{text} ({one})"),
+        more => format!("{text} (in {} places)", more.len()),
+    }).collect()
+}
+
+/// What a finished project leaves out of its source, and a warning for each content id its scripts
+/// ask for that it has not got and nothing else says.
+pub fn told_of(project: &Path, missing: &Missing) -> (Vec<String>, Vec<String>) {
+    let left = left_out(project, missing);
+    let unshipped = crate::content_audit::unshipped(&project.join("library"), &|id| missing.borrowed.iter().any(|b| b == id) || left.iter().any(|l| l.contains(&format!("the sound {id} it plays"))));
+    (left, unshipped)
 }
 
 /// What a conversion looked for in other packages and did not find.
@@ -190,6 +228,8 @@ pub fn run_conversion(opts: ConvertOptions) -> Result<ConversionSummary> {
             }
         }
     });
+    // (a table that is there and does not read gives no costumes either)
+    if costumes_path.is_none() { crate::shared_packages::note_missing(None); }
     let costumes_is_temp = costumes_path.is_some();
 
     // Determine which character names to process
@@ -422,6 +462,15 @@ pub fn run_conversion(opts: ConvertOptions) -> Result<ConversionSummary> {
     }
 
     // Collect the .fraytools files produced (for the UI's "open / publish" step).
+    // (a project kept in SSF2's format keeps its own code, so nothing of it is left out)
+    let missing = crate::shared_packages::take_missing();
+    let mut left: Vec<String> = Vec::new();
+    for dir in lint_dirs.iter().filter(|_| !crate::kept::on()) {
+        let (out, unshipped) = told_of(dir, &missing);
+        for l in out { if !left.contains(&l) { left.push(l); } }
+        all_warnings.extend(unshipped);
+    }
+
     // in a project of its own a fighter is known by what it is filed under
     let filed: Vec<String> = if multi_char_mode { char_names } else { identities.into_iter().map(|i| i.id).collect() };
     let fraytools_files = collect_fraytools_files(&project_dir, multi_char_mode, &filed, &opts.output);
@@ -434,7 +483,8 @@ pub fn run_conversion(opts: ConvertOptions) -> Result<ConversionSummary> {
         fraytools_files,
         log_blocks: accumulated_logs,
         warnings: all_warnings,
-        missing: crate::shared_packages::take_missing(),
+        left_out: left,
+        missing,
     })
 }
 
@@ -1823,6 +1873,12 @@ fn process_character(
 
     // Generate Fraymakers files: art, boxes, stats and the entity, then the fighter's script from
     // its own code (see docs/CONVERTER_DESIGN.md)
+    // (a costume table with nothing under its name: its costumes are a guess)
+    if let (Some(table), false) = (costumes, crate::kept::on()) {
+        if crate::palette_gen::load_ssf2_costumes(table, char_data.costumes_under.as_deref().unwrap_or(char_name)).is_none() {
+            warnings_out.push(format!("{char_name}: its costumes aren't in the costume table found, so they were made from its art"));
+        }
+    }
     haxe_gen::generate(output, char_name, &char_pascal, &char_data, &sprite_boxes, &img_result,
         costumes, &sounds, &projectiles, &effects, head_sprite.as_ref(), parsed_swf,
         multi_char_slot, input_path)?;
@@ -1830,6 +1886,12 @@ fn process_character(
         let content = crate::projectile_gen::projectile_content_id(shot);
         let path = char_output_dir.join(format!("library/entities/{}.entity", crate::haxe_gen::sanitize_entity_name(&content)));
         crate::entity_gen::add_screen_animations(&path, &char_output_dir, char_name, &img_result)?;
+    }
+    // (an effect whose clip nothing was drawn from is an entity that shows nothing)
+    if !crate::kept::on() {
+        let blank: Vec<&str> = effects.iter().filter(|e| e.frame_count > 0 && fs::read_to_string(char_output_dir.join(format!("library/entities/{}.entity", e.name))).is_ok_and(|t| !t.contains("\"imageAsset\"")))
+            .map(|e| e.name.as_str()).collect();
+        if !blank.is_empty() { warnings_out.push(format!("{char_name}: nothing could be drawn from the clips of its effects {}, so they show nothing", blank.join(", "))); }
     }
     // a package whose fighter the writer cannot read (one that declares none) has no script to
     // write: the rest of the project is still written, and its log says why the script is missing
@@ -1851,12 +1913,8 @@ fn process_character(
         None    => "menu".to_string(),
     };
 
-    // Ask what the engine would ask: does every content id these scripts name actually exist?
-    // Asked LAST, with everything written: asked any earlier it reads a half-built package next
-    // to whatever the run before left behind, and answers about neither.
     // (with several fighters, once they are all written and their forms merged)
     if multi_char_slot.is_none() { prune_project(&char_output_dir.join("library")); }
-    crate::content_audit::audit_and_log(&char_output_dir.join("library"), char_name);
 
     if multi_char_slot.is_none() {
         // Single-char path: inline conversion-log write.

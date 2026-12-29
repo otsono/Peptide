@@ -3746,6 +3746,8 @@ fn import_shared_effects(
     }
     log::info!("{} of {asked} effects {char_pascal} names came from another package", out.len());
     if !want.is_empty() {
+        // (a project kept in SSF2's format still asks for them by name)
+        if !crate::kept::on() { want.iter().for_each(|w| crate::shared_packages::note_missing(Some(w))); }
         log::warn!("effects {char_name} names that no package defines: {}",
             want.iter().cloned().collect::<Vec<_>>().join(", "));
     }

@@ -55,6 +55,7 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
     // (and one laid out as an earlier Peptide did has its scripts moved to where they are kept now)
     if let Err(e) = crate::native_project::notes_move(dir) { problems.push(format!("{e:#}")); }
     if let Err(e) = crate::native_project::layout_ensure(dir) { problems.push(format!("{e:#}")); }
+    if crate::native_project::marks_missing(dir) { problems.push("Label and point edits aren't exported: an older version imported this project. Import its package again to edit them.".into()); }
     if let Err(e) = crate::native_project::frame_scripts_ensure(dir) { problems.push(format!("the package's frame code is not on the animations: {e:#}")); }
     // each file the page can be handed as text, with a mark of what it says: taken before anything is read, so a file
     // changed while it is read is one a save asks about
@@ -360,7 +361,7 @@ pub(crate) fn walk(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
         .map(|e| { let p = e.path(); let folder = e.file_type().is_ok_and(|t| if t.is_symlink() { p.is_dir() } else { t.is_dir() }); (p, folder) }).collect();
     paths.sort();
     for (p, folder) in paths {
-        if folder { walk(&p, ext, out); } else if p.extension().and_then(|x| x.to_str()) == Some(ext) { out.push(p); }
+        if folder { walk(&p, ext, out); } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case(ext)) { out.push(p); }
     }
 }
 
@@ -517,7 +518,8 @@ pub(crate) fn strip_comments(text: &str) -> String {
             while i < b.len() && b[i] != '\n' { i += 1; }
         } else if c == '/' && b.get(i + 1) == Some(&'*') {
             i += 2;
-            while i + 1 < b.len() && !(b[i] == '*' && b[i + 1] == '/') { i += 1; }
+            // (its line ends are kept, so that a line is the same line without it)
+            while i + 1 < b.len() && !(b[i] == '*' && b[i + 1] == '/') { if b[i] == '\n' { out.push('\n'); } i += 1; }
             i += 2;
         } else { out.push(c); i += 1; }
     }
@@ -950,6 +952,15 @@ fn animation_data(entity: &Value, anim: &Value) -> Option<(Value, Vec<String>)> 
     Some((json!({ "total": total, "syms": syms, "frames": frames, "lays": lays, "boxes": boxes, "raw": raw, "hurtTop": hurt_top, "layers": all_layers, "symbolUses": shared }), images))
 }
 
+/// the entity a thing the manifest declares is drawn from, by id: the one its stats name as their sprite, else the one of its own id
+pub(crate) fn content_sprite(project: &Path, id: &str) -> Option<String> {
+    let lib = project.join("library");
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(lib.join("manifest.json")).ok()?).ok()?;
+    let c = manifest["content"].as_array()?.iter().find(|c| c["id"].as_str() == Some(id))?;
+    let stats = c["objectStatsId"].as_str().and_then(|s| content_scripts(&lib, project)["ids"][s].as_str().map(|p| project.join(p)));
+    Some(stats.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| sprite_named(&t)).unwrap_or_else(|| id.to_string()))
+}
+
 /// what the page needs to run the project's own trail scripts instead of guessing what they
 /// draw: every scripted object the manifest declares (by content id, as written), which of
 /// them the settings script is, the pictures of each entity those scripts name, and the
@@ -1179,6 +1190,7 @@ pub mod staged;
 mod tests;
 
 use library::sprite_named;
-pub use library::{file_references, library_op, place_json};
+pub(crate) use library::frame_codes;
+pub use library::{file_references, library_op, place_json, scripts_json};
 pub use save::save;
 pub use staged::trash_list;

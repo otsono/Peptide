@@ -77,6 +77,23 @@ fn states(file: &str, anim: &str, field: &str, want: Option<&str>) {
 #[test]
 fn it_leaves_nothing_out() { assert_eq!(gaps(boxer(), "boxer"), Vec::<String>::new()); }
 
+/// a stat an attack, a box or a shot declares that nothing here takes is said, with how many declare
+/// it; one declared as nothing (0, false), and one with no counterpart to miss (`unsaid`), are not
+#[test]
+fn a_declared_stat_nothing_takes_is_said() {
+    let of = |more: &str| format!("{{ damage: 8, direction: 45, power: 40, kbConstant: 60, priority: 3{more} }}");
+    let boxer = Fighter::hero().edit(|f| {
+        (f.id, f.display) = ("boxer".into(), "Boxer".into());
+        f.attacks = format!("a: {{ newStat: 5, offStat: false, attackBoxes: {{ attackBox: {} }} }}, a_air: {{ attackBoxes: {{ attackBox: {} }} }}", of(", zap: 30, novelty: 0"), of(", zap: 20"));
+        f.shots = vec![Shot { name: "shot".into(), frames: 3, class: None, stats: format!("width: 12, height: 12, time_max: 60, xspeed: 9, yspeed: 0, gravity: 0, wobble: 4, attack_idle: {{ attackBoxes: {{ attackBox: {} }} }}", of("")) }];
+        f.of("b").code[0].1 = "self.fireProjectile(\"boxer_shot\", 20, -28);".into();
+    });
+    let p = Project::convert(&[("boxer", &boxer.package())], |_| {});
+    // (the sound its clip plays is in no package here)
+    assert_eq!(gaps(&p, "boxer").into_iter().filter(|g| g.starts_with("declares")).collect::<Vec<_>>(), ["declares newStat on 1 of its attacks, which nothing here takes", "declares zap on 2 of its boxes, which this engine keeps none of", "declares wobble, which nothing here takes"]);
+    assert_eq!(p.summary.left_out, ["declares newStat on 1 of its attacks, which nothing here takes", "declares zap on 2 of its boxes, which Fraymakers keeps none of", "declares wobble, which nothing here takes (boxer_shot)"]);
+}
+
 /// a box that states what a shield takes gives it as a share of its damage; one that states none
 /// (-1), leaves it out or deals nothing gives none, and one a shield takes nothing from gives 0
 #[test]

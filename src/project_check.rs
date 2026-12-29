@@ -26,11 +26,14 @@ pub struct Problem {
 /// a file of the library the manifest can name: by its `.meta` id, or an entity by its own id
 struct Named { id: String, file: String, ext: String }
 
-/// everything wrong with the project `fraytools` is the project file of
-pub fn check(fraytools: &Path) -> Vec<Problem> { check_read(fraytools, &Default::default()) }
+/// everything wrong with the project `fraytools` is the project file of that an export says
+pub fn check(fraytools: &Path) -> Vec<Problem> { check_of(fraytools, &Default::default(), false) }
 
-/// the same, with the entities already read from this library (by their file) not read again
-pub fn check_read(fraytools: &Path, have: &HashMap<&Path, &Value>) -> Vec<Problem> {
+/// the same and what only Validate says (the ids scripts ask for, files kept out of the package), with the entities
+/// already read from this library (by their file) not read again
+pub fn check_read(fraytools: &Path, have: &HashMap<&Path, &Value>) -> Vec<Problem> { check_of(fraytools, have, true) }
+
+fn check_of(fraytools: &Path, have: &HashMap<&Path, &Value>, all: bool) -> Vec<Problem> {
     let dir = fraytools.parent().unwrap_or(Path::new("."));
     let rel = |p: &Path| p.strip_prefix(dir).unwrap_or(p).display().to_string().replace('\\', "/");
     let out = std::cell::RefCell::new(Vec::new());
@@ -48,7 +51,7 @@ pub fn check_read(fraytools: &Path, have: &HashMap<&Path, &Value>) -> Vec<Proble
     // every file, and the id and guid it goes by: an entity or a palette file states them inside itself, anything else in its .meta
     let mut files = Vec::new();
     walk(&lib, &mut files);
-    let own = |p: &Path| p.extension().is_some_and(|x| x == "entity" || x == "palettes");
+    let own = |p: &Path| matches!(ext_of(p).as_str(), "entity" | "palettes");
     let (mut named, mut guids): (Vec<Named>, BTreeMap<String, Vec<String>>) = (Vec::new(), BTreeMap::new());
     let mut entities: Vec<(PathBuf, Cow<Value>)> = Vec::new();
     let mut palettes: Vec<String> = Vec::new();
@@ -84,6 +87,15 @@ pub fn check_read(fraytools: &Path, have: &HashMap<&Path, &Value>) -> Vec<Proble
         };
         if let Some(id) = v["id"].as_str().filter(|s| !s.is_empty()) {
             named.push(Named { id: id.to_string(), file: rel(&asset), ext: if asset.is_dir() { String::new() } else { ext_of(&asset) } });
+        }
+        // a sound or a script goes by its id alone, and is in the package only when it is exported
+        if is_meta && (SOUNDS.contains(&ext_of(&asset).as_str()) || ext_of(&asset) == "hx") {
+            let why = if v["id"].as_str().unwrap_or("").is_empty() { Some("gives it no id, so no script can ask for it") }
+                else if all && v["export"] == false { Some("says \"export\": false, so Fraymakers won't get it") } else { None };
+            if let Some(why) = why {
+                say("warning", rel(&asset), None, format!("Its .meta {why}."));
+                if let Some(p) = out.borrow_mut().last_mut() { p.fix = Some(serde_json::json!({ "op": "meta", "path": rel(&asset), "mend": true })); }
+            }
         }
         match v["guid"].as_str().filter(|s| !s.is_empty()) {
             Some(g) => {
@@ -159,18 +171,25 @@ pub fn check_read(fraytools: &Path, have: &HashMap<&Path, &Value>) -> Vec<Proble
         if content_ids.iter().filter(|x| *x == id).count() > 1 && content_ids.iter().position(|x| x == id) != Some(i) {
             say("error", mf.clone(), line_of(&text, &format!("\"{id}\"")), format!("Two entries are both called {id}. Only one of them will load."));
         }
+        let kind = c["type"].as_str().unwrap_or("");
+        let lacks: Vec<&str> = needed(kind).iter().copied().filter(|k| !c[*k].is_string()).collect();
+        if !lacks.is_empty() { say("warning", mf.clone(), line_of(&text, &format!("\"{id}\"")), format!("{id} has no {}, which a {kind} needs.", lacks.join(" or "))); }
         for (key, value) in c.as_object().into_iter().flatten() {
             let Some(wanted) = value.as_str() else { continue };
-            if key == "id" || key == "resourceId" || !key.ends_with("Id") { continue; }
+            // (one in another package, `pkg::id`, is that package's to have)
+            if key == "id" || key == "resourceId" || !key.ends_with("Id") || wanted.contains("::") { continue; }
             let line = line_of_pair(&text, key, wanted);
             let kind = expected_kind(key);
-            if let Some(n) = named.iter().find(|n| n.id == wanted) {
-                if let Some((exts, what)) = kind {
-                    if !exts.contains(&n.ext.as_str()) { say("error", mf.clone(), line, format!("{id}'s {key} points at {}, but it needs {what}.", short(&n.file))); }
-                }
+            // (a track that isn't there is a silent one: the rest still loads)
+            let level = if kind.is_some() && key != "audioId" { "error" } else { "warning" };
+            let fits = |n: &Named| n.id == wanted && kind.is_none_or(|(exts, _)| exts.contains(&n.ext.as_str()));
+            if named.iter().any(fits) { continue; }
+            if let (Some(n), Some((_, what))) = (named.iter().find(|n| n.id == wanted), kind) {
+                say(level, mf.clone(), line, format!("{id}'s {key} points at {}, but it needs {what}.", short(&n.file)));
                 continue;
             }
-            if content_ids.iter().any(|x| x == wanted) { continue; }
+            // (a track is a sound: an entry of its own id is not one)
+            if key != "audioId" && content_ids.iter().any(|x| x == wanted) { continue; }
             let pool: Vec<&str> = named.iter().filter(|n| kind.is_none_or(|(exts, _)| exts.contains(&n.ext.as_str()))).map(|n| n.id.as_str())
                 .chain(content_ids.iter().map(String::as_str).filter(|_| kind.is_none())).collect();
             let what = kind.map_or("anything in the project", |(_, what)| what);
@@ -178,7 +197,7 @@ pub fn check_read(fraytools: &Path, have: &HashMap<&Path, &Value>) -> Vec<Proble
                 let at = named.iter().find(|n| n.id == near).map(|n| format!(" ({})", short(&n.file))).unwrap_or_default();
                 format!(" Did you mean \"{near}\"{at}?")
             }).unwrap_or_default();
-            say(if kind.is_some() { "error" } else { "warning" }, mf.clone(), line, format!("{id}'s {key} \"{wanted}\" doesn't match {what}.{hint}"));
+            say(level, mf.clone(), line, format!("{id}'s {key} \"{wanted}\" doesn't match {what}.{hint}"));
         }
         // the menus and the hud show animations of the entity the content's ui names
         if let Some(ui) = c["metadata"]["ui"].as_object() {
@@ -189,6 +208,29 @@ pub fn check_read(fraytools: &Path, have: &HashMap<&Path, &Value>) -> Vec<Proble
             let own = track["namespace"].as_str().is_none_or(|n| n == "local");
             if own && !named.iter().any(|n| n.id == cid) {
                 say("warning", mf.clone(), line_of_pair(&text, "contentId", cid), format!("Can't find the music \"{cid}\" in the library."));
+            }
+        }
+    }
+
+    // what scripts and frames ask the project's own library for by an id written out
+    if all {
+        let known: Vec<&str> = named.iter().map(|n| n.id.as_str()).chain(content_ids.iter().map(String::as_str)).collect();
+        let asks = regex::Regex::new(r#"\bself\.getResource\(\)\.getContent\(\s*["']([^"'\\:]+)["']\s*\)"#).expect("a pattern that reads");
+        let gone = |code: &str| -> Vec<(usize, String)> {
+            if !code.contains("getContent") { return Vec::new(); }
+            let bare = crate::trail_view::strip_comments(code);
+            let mut ids: Vec<String> = asks.captures_iter(&bare).map(|c| c[1].to_string()).filter(|id| !known.contains(&id.as_str())).collect();
+            ids.sort(); ids.dedup();
+            ids.into_iter().map(|id| (asks.captures_iter(&bare).find(|c| c[1] == id).map_or(1, |c| bare[..c.get(0).map_or(0, |m| m.start())].matches('\n').count() + 1), id)).collect()
+        };
+        let wrong = |id: &str| format!("\"{id}\", but nothing in the library has that id.{}", closest(id, &known).map(|n| format!(" Did you mean \"{n}\"?")).unwrap_or_default());
+        let scripts: Vec<(&PathBuf, Vec<(usize, String)>)> = files.par_iter().filter(|f| ext_of(f) == "hx" && !file_name(f).starts_with('.'))
+            .map(|f| (f, std::fs::read_to_string(f).map(|t| gone(&t)).unwrap_or_default())).collect();
+        for (file, ids) in scripts { for (line, id) in ids { say("warning", rel(file), Some(line), format!("Asks for {}", wrong(&id))); } }
+        for (entity, e) in &entities {
+            let mut told: Vec<String> = Vec::new();
+            for (at, code) in crate::trail_view::frame_codes(e) {
+                for (_, id) in gone(code) { if !told.contains(&id) { say("warning", rel(entity), None, format!("{at}: asks for {}", wrong(&id))); told.push(id); } }
             }
         }
     }
@@ -239,7 +281,19 @@ fn expected_kind(key: &str) -> Option<(&'static [&'static str], &'static str)> {
     if key == "scriptId" || key.ends_with("StatsId") { Some((&["hx", "as"], "a script")) }
     else if key == "costumesId" { Some((&["palettes"], "a palette file")) }
     else if key == "entityId" { Some((&["entity"], "an entity")) }
+    else if key == "audioId" { Some((&SOUNDS, "a sound")) }
     else { None }
+}
+
+const SOUNDS: [&str; 3] = ["wav", "ogg", "mp3"];
+
+/// the scripts the official templates give every content of a type (the types they have: another is not judged)
+fn needed(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "character" | "projectile" => &["scriptId", "objectStatsId", "animationStatsId", "hitboxStatsId"],
+        "characterAi" => &["scriptId"],
+        _ => &[],
+    }
 }
 
 /// the file as JSON, or the line it stops being JSON on and why
@@ -287,7 +341,7 @@ fn line_of_pair(text: &str, key: &str, value: &str) -> Option<usize> {
 fn line_of(text: &str, needle: &str) -> Option<usize> { text.find(needle).map(|at| text[..at].matches('\n').count() + 1) }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')) {
         let p = e.path();
         if e.file_type().is_ok_and(|t| if t.is_symlink() { p.is_dir() } else { t.is_dir() }) { walk(&p, out); } else { out.push(p); }
     }
@@ -329,19 +383,67 @@ mod tests {
 
     fn hero() -> Vec<(&'static str, Value)> {
         vec![
-            ("library/manifest.json", json!({ "content": [{ "id": "hero", "type": "character", "scriptId": "heroScript", "objectStatsId": "heroStats",
+            ("library/manifest.json", json!({ "content": [{ "id": "hero", "type": "character", "scriptId": "heroScript", "objectStatsId": "heroStats", "animationStatsId": "heroAnims", "hitboxStatsId": "heroHits",
                 "metadata": { "ui": { "entityId": "hero", "render": { "animation": "idle" } } } }] })),
             ("library/manifest.json.meta", meta("", "g0")),
             ("library/scripts/Script.hx", json!("")), ("library/scripts/Script.hx.meta", meta("heroScript", "g1")),
             ("library/scripts/Stats.hx", json!("")), ("library/scripts/Stats.hx.meta", meta("heroStats", "g2")),
             ("library/entities/hero.entity", json!({ "id": "hero", "guid": "g3", "animations": [{ "$id": "a", "name": "idle", "layers": [] }] })),
+            ("library/scripts/Anims.hx", json!("")), ("library/scripts/Anims.hx.meta", meta("heroAnims", "g4")),
+            ("library/scripts/Hits.hx", json!("")), ("library/scripts/Hits.hx.meta", meta("heroHits", "g5")),
         ]
     }
 
     #[test]
     fn a_project_whose_ids_all_resolve_has_no_problems() {
         let (_t, f) = project(&hero());
+        assert_eq!((check(&f), check_read(&f, &Default::default())), (vec![], vec![]));
+    }
+
+    #[test]
+    fn content_without_the_scripts_its_type_needs_is_named() {
+        let mut files = hero();
+        for k in ["scriptId", "hitboxStatsId"] { files[0].1["content"][0].as_object_mut().unwrap().remove(k); }
+        files[0].1["content"].as_array_mut().unwrap().push(json!({ "id": "own", "type": "someNewType" }));
+        let (_t, f) = project(&files);
+        let p = check(&f);
+        assert_eq!(p.len(), 1, "{p:#?}");
+        assert_eq!((p[0].level, p[0].message.as_str()), ("warning", "hero has no scriptId or hitboxStatsId, which a character needs."));
+    }
+
+    #[test]
+    fn a_track_is_a_sound_and_not_the_entry_it_is_named_as() {
+        let mut files = hero();
+        files[0].1["content"].as_array_mut().unwrap().extend([json!({ "id": "tune", "type": "music", "audioId": "tune" }), json!({ "id": "far", "type": "music", "audioId": "other::tune" })]);
+        let (_t, f) = project(&files);
+        let p = check(&f);
+        assert_eq!(p.len(), 1, "{p:#?}");
+        assert!(p[0].level == "warning" && p[0].message.contains("tune's audioId \"tune\" doesn't match a sound"), "{}", p[0].message);
+        files.extend([("library/music/Tune.OGG", json!("")), ("library/music/Tune.OGG.meta", meta("tune", "g9"))]);
+        let (_t, f) = project(&files);
         assert_eq!(check(&f), vec![]);
+    }
+
+    #[test]
+    fn what_a_script_asks_for_and_a_file_kept_out_are_checked() {
+        let mut files = hero();
+        files.extend([("library/audio/hit.wav", json!("")), ("library/audio/hit.wav.meta", json!({ "id": "", "guid": "g6", "export": false })),
+            ("library/audio/.kept/old.wav", json!("")), ("library/audio/hop.wav", json!("")), ("library/audio/hop.wav.meta", json!({ "id": "hop", "guid": "g7", "export": false }))]);
+        files[6].1 = json!({ "id": "hero", "guid": "g3", "animations": [{ "$id": "a", "name": "idle", "layers": ["l"] }],
+            "layers": [{ "$id": "l", "name": "Scripts", "type": "FRAME_SCRIPT", "keyframes": ["k0", "k1"] }],
+            "keyframes": [{ "$id": "k0", "length": 3, "code": "" }, { "$id": "k1", "length": 1, "code": "AudioClip.play(self.getResource().getContent('hopp'));" }] });
+        let (t, f) = project(&files);
+        std::fs::write(t.path().join("library/scripts/Script.hx"),
+            "/* self.getResource().getContent(\"gone\") */ // self.getResource().getContent(\"old\")\nvar a = self.getResource().getContent(\"hero\");\nvar b = self.getResource().getContent(\"gone\");\nvar c = self.getResource().getContent(\"other::x\");\n").unwrap();
+        let said = |p: Vec<Problem>| -> Vec<(String, Option<usize>, String)> { p.into_iter().map(|p| { assert_eq!(p.level, "warning"); (p.file, p.line, p.message) }).collect() };
+        let no_id = ("library/audio/hit.wav".to_string(), None, "Its .meta gives it no id, so no script can ask for it.".to_string());
+        assert_eq!(said(check(&f)), vec![no_id.clone()], "an export says only what is broken whatever the scripts do");
+        let mut all = said(check_read(&f, &Default::default()));
+        all.sort();
+        assert_eq!(all, vec![no_id,
+            ("library/audio/hop.wav".into(), None, "Its .meta says \"export\": false, so Fraymakers won't get it.".into()),
+            ("library/entities/hero.entity".into(), None, "idle, frame 4: asks for \"hopp\", but nothing in the library has that id. Did you mean \"hop\"?".into()),
+            ("library/scripts/Script.hx".into(), Some(3), "Asks for \"gone\", but nothing in the library has that id.".into())]);
     }
 
     #[test]

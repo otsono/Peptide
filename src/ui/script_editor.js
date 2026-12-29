@@ -407,8 +407,8 @@
         if(i>=n){ errs.push({ s:s, e:s+1, m:"This string is never closed", lv:"error" }); i=n; } else i++;
         push("str",s,i); continue;
       }
-      if(c>="0"&&c<="9"){
-        const m=/^(0[xX][0-9a-fA-F]+|[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)/.exec(src.slice(i,i+48)); i+=m[0].length; push("num",s,i); continue;
+      if((c>="0"&&c<="9")||(c==="."&&/[0-9]/.test(src[i+1]||""))){
+        const m=/^(0[xX][0-9a-fA-F]+|(?:[0-9]+(?:\.(?![.A-Za-z_$])[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)/.exec(src.slice(i,i+48)); i+=m[0].length; push("num",s,i); continue;
       }
       if(/[A-Za-z_$]/.test(c)){ i++; while(i<n&&/[\w$]/.test(src[i])) i++; push(hxKw().has(src.slice(s,i))?"kw":"id",s,i); continue; }
       let op=null; for(let k=0;k<HX_OPS.length;k++) if(src.startsWith(HX_OPS[k],i)){ op=HX_OPS[k]; break; }
@@ -586,6 +586,11 @@
     // a name nothing in the script makes and the api does not have: the game stops there, and More Hscript Errors shows it
     const told={}; unknown.forEach(t=>{ if(decl[t.v]||told[t.v]) return; told[t.v]=1; probs.push({ s:t.s, e:t.e, m:"Unknown variable: "+t.v, lv:"warn" }); });
     return { probs:probs, vars:vars, decl:decl };
+  }
+  // the first thing the game's reader would stop at in a script that is not the open one: its line and what it is
+  function hxErrorIn(code){
+    const was=[HX.api, HX.lang]; HX.api=null; HX.lang="hscript";
+    try{ const p=hxParse(code, hxLex(code)).probs.find(x=>x.lv==="error"); return p?{ line:hxLineOf(code, p.s), msg:p.m }:null; }catch(x){ return null; } finally{ HX.api=was[0]; HX.lang=was[1]; }
   }
   function hxClose(T, i){ let d=0; for(let k=i;k<T.length;k++){ const t=T[k]; if(t.t!=="p") continue; if(t.v==="("||t.v==="["||t.v==="{") d++; else if(t.v===")"||t.v==="]"||t.v==="}"){ d--; if(d===0) return k; } } return -1; }
   function hxLineOf(src, at){
@@ -792,7 +797,7 @@
     // (the project's own problems, when Validate Project or opening it found some, head the list whatever script is open)
     const iss=TRAIL.issues||[], ierr=iss.filter(it=>it.level==="error").length;
     const proj=iss.length?'<div class="hx-phead'+(ierr?" bad":" soso")+'">Project<span>'+iss.length+'</span></div>'
-      +iss.map((it, i)=>'<button class="hx-prob '+(it.level==="error"?"error":"warn")+'"'+(it.anim||it.file?' onclick="projectIssueOpen('+i+')"':'')+'><b>'+(it.level==="error"?"!":"?")+'</b><span>'+hxSaid(it.msg)+(it.fix?' <i class="hx-fix" onclick="event.stopPropagation(); libOp(TRAIL.issues['+i+'].fix)">'+(it.fix.op==="trail"?"Replace":"Add .meta")+'</i>':'')+'</span></button>').join(""):"";
+      +iss.map((it, i)=>'<button class="hx-prob '+(it.level==="error"?"error":"warn")+'"'+(it.anim||it.file?' onclick="projectIssueOpen('+i+')"':'')+'><b>'+(it.level==="error"?"!":"?")+'</b><span>'+hxSaid(it.msg)+(it.fix?' <i class="hx-fix" onclick="event.stopPropagation(); libOp(TRAIL.issues['+i+'].fix)">'+(it.fix.op==="trail"?"Replace":it.fix.mend?"Fix .meta":"Add .meta")+'</i>':'')+'</span></button>').join(""):"";
     const box=$("hx-probs"), sum=$("hx-sum"), game=$("hx-game");
     // what the game reported goes with the game's own lines, under Game
     if(game) game.innerHTML=((r&&r.game)||[]).map((g,i)=>'<button class="hx-prob '+(g.warn?"warn":"game")+'" '+(g.here?'onclick="hxRowGo('+g.line+')"':g.frame||g.file?'onclick="hxRowFrame('+i+')"':'')+'><b>'+(g.here?g.line:g.warn?"?":"·")+'</b><span>'+hxSaid(g.message)+(g.count>1?' <i>×'+g.count+'</i>':'')+(g.hint?'<em>'+hxSaid(g.hint)+'</em>':'')+(g.where?'<em>'+hxSaid(g.where)+'</em>':'')+'</span></button>').join("");

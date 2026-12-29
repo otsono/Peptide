@@ -20,6 +20,8 @@ pub struct AttackStats {
     pub landings: BTreeMap<String, String>,
     /// code an attack's animations run on their first frame for a stat it declares
     code: BTreeMap<String, Code>,
+    /// the declared stats done somewhere else, or that need nothing done (`name*`: any that starts so)
+    elsewhere: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -60,6 +62,7 @@ pub fn table() -> &'static AttackStats {
                 same_as: v["same_as"].as_str().map(String::from),
             }))).collect();
         }
+        t.elsewhere = json["elsewhere"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
         if let Some(o) = json["defaults"].as_object() {
             t.defaults = o.iter().map(|(k, v)| (k.clone(), v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).collect();
         }
@@ -163,6 +166,15 @@ impl AttackStats {
 
     /// whether the table maps this stat at all
     pub fn maps(&self, key: &str) -> bool { self.rows.contains_key(key) }
+
+    /// whether anything is done with a declared stat: a row, a row's code (its own or one that reads
+    /// it), or what `elsewhere` lists
+    pub fn takes(&self, key: &str) -> bool {
+        let named = [format!("{{{key}}}"), format!("{{{key}|")];
+        self.maps(key) || self.elsewhere.iter().any(|e| e.strip_suffix('*').map_or(e.as_str() == key, |start| key.starts_with(start)))
+            || self.code.iter().any(|(k, c)| k == key || c.unless.as_deref() == Some(key) || c.not_with.as_deref() == Some(key)
+                || c.call.iter().any(|l| named.iter().any(|n| l.contains(n.as_str()))))
+    }
 
     /// the engine fields a stat of the given number sets, as source text; None when the value
     /// falls outside every row that names the stat (a positive slowdown: a share, its `code` row's)

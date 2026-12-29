@@ -7,12 +7,16 @@ fn meta_for(lib: &Path, path: &Path, id: &str) -> Value {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     let mut all = Vec::new();
     every_file(lib, &mut all);
-    let like = |p: &&PathBuf| p.to_string_lossy().to_lowercase().ends_with(&format!(".{ext}.meta"));
+    // (sounds are one kind whatever they are written as)
+    let kinds = if SOUNDS.contains(&ext.as_str()) { SOUNDS.to_vec() } else { vec![ext.as_str()] };
+    let like = |p: &&PathBuf| { let name = p.to_string_lossy().to_lowercase(); kinds.iter().any(|k| name.ends_with(&format!(".{k}.meta"))) };
     let near = all.iter().filter(like).find(|p| p.parent() == path.parent()).or_else(|| all.iter().find(like));
     let mut meta = near.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .unwrap_or_else(|| json!({ "export": false, "id": "", "pluginMetadata": {}, "plugins": [], "tags": [], "version": 2 }));
     meta["guid"] = json!(fresh_guid(&path.display().to_string()));
-    if meta["id"].as_str().is_some_and(|i| !i.is_empty()) || ext == "hx" || ext == "as" { meta["id"] = json!(id); }
+    // (a sound or a script is found by its id alone, and only one that is exported is in the package)
+    if by_id(path) { meta["export"] = json!(true); }
+    if meta["id"].as_str().is_some_and(|i| !i.is_empty()) || by_id(path) { meta["id"] = json!(id); }
     // (a script's name says what it is written in)
     if ext == "as" { meta["language"] = json!(crate::native_frames::LANGUAGE); }
     // (what kind of object runs a script is that script's own to say: a new one says nothing yet)
@@ -22,28 +26,72 @@ fn meta_for(lib: &Path, path: &Path, id: &str) -> Value {
     meta
 }
 
-/// how many places in the project name the file at `rel` (by its guid, or its id in the manifest).
+const SOUNDS: [&str; 3] = ["wav", "ogg", "mp3"];
 
-/// how many places in the project name the file at `rel` (by its guid, or its id in the manifest).
+/// whether a file is one scripts and the manifest name by its id: a sound or a script (a picture goes by its guid)
+fn by_id(path: &Path) -> bool { let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase(); SOUNDS.contains(&ext.as_str()) || ext == "hx" || ext == "as" }
+
+/// how many places in the project name the file at `rel`, or a file in it when it is a folder: by its guid, by its id in
+/// the manifest, or by its id where a script or a frame's code asks for it. what its own folder says of it is not counted
 pub fn file_references(fraytools: &Path, rel: &str) -> Result<usize, String> {
     let dir = fraytools.parent().ok_or("project path has no parent")?;
     let path = library_path(dir, rel)?;
     let read = |p: &Path| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
-    let meta = read(&PathBuf::from(format!("{}.meta", path.display()))).or_else(|| read(&path)).unwrap_or(Value::Null);
-    let (guid, id) = (meta["guid"].as_str().unwrap_or(""), meta["id"].as_str().unwrap_or(""));
     let mut all = Vec::new();
     every_file(&dir.join("library"), &mut all);
+    all.retain(|p| !p.to_string_lossy().ends_with(".meta"));
+    let (mut guids, mut ids) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+    for p in all.iter().filter(|p| p.starts_with(&path)) {
+        let meta = read(&PathBuf::from(format!("{}.meta", p.display()))).or_else(|| read(p)).unwrap_or(Value::Null);
+        for (key, set) in [("guid", &mut guids), ("id", &mut ids)] { if let Some(v) = meta[key].as_str().filter(|v| !v.is_empty()) { set.insert(v.to_string()); } }
+    }
+    let quoted = |text: &str, of: &std::collections::HashSet<String>| text.split(['"', '\'']).filter(|t| of.contains(*t)).count();
+    // (code inside an entity has its quotes escaped)
+    let asked = regex::Regex::new(r#"\b(?:getContent|playSound)\(\s*\\?["']([^"'\\]+)\\?["']"#).map_err(|e| e.to_string())?;
     let mut count = 0;
-    for p in all.iter().filter(|p| **p != path && !p.to_string_lossy().ends_with(".meta")) {
+    for p in all.iter().filter(|p| !p.starts_with(&path)) {
         let name = p.to_string_lossy().to_lowercase();
         let script = name.ends_with(".hx") || name.ends_with(".as");
         if !(name.ends_with(".entity") || name.ends_with(".json") || script || name.ends_with(".palettes")) { continue; }
         let Ok(text) = std::fs::read_to_string(p) else { continue };
-        if !guid.is_empty() { count += text.matches(guid).count(); }
-        if !id.is_empty() && name.ends_with("manifest.json") { count += text.matches(&format!("\"{id}\"")).count(); }
-        if !id.is_empty() && script { count += text.matches(&format!("getContent(\"{id}\")")).count(); }
+        count += quoted(&text, &guids);
+        if name.ends_with("manifest.json") { count += quoted(&text, &ids); }
+        if script || name.ends_with(".entity") { count += asked.captures_iter(&text).filter(|c| ids.contains(&c[1])).count(); }
     }
     Ok(count)
+}
+
+/// every frame script of an entity in the game's own script language: where it is (`idle, frame 4`) and its code
+pub(crate) fn frame_codes(e: &Value) -> Vec<(String, &str)> {
+    let by = |list: &str| -> HashMap<&str, &Value> { e[list].as_array().into_iter().flatten().filter_map(|x| x["$id"].as_str().map(|i| (i, x))).collect() };
+    let (layers, keys) = (by("layers"), by("keyframes"));
+    let mut out = Vec::new();
+    for anim in e["animations"].as_array().into_iter().flatten() {
+        for layer in anim["layers"].as_array().into_iter().flatten().filter_map(|l| l.as_str().and_then(|l| layers.get(l))) {
+            if layer["type"] != "FRAME_SCRIPT" || layer["language"] == crate::native_frames::LANGUAGE { continue; }
+            let mut frame = 1;
+            for key in layer["keyframes"].as_array().into_iter().flatten().filter_map(|k| k.as_str().and_then(|k| keys.get(k))) {
+                if let Some(code) = key["code"].as_str().filter(|c| !c.trim().is_empty()) { out.push((format!("{}, frame {frame}", anim["name"].as_str().unwrap_or("?")), code)); }
+                frame += key["length"].as_u64().unwrap_or(1);
+            }
+        }
+    }
+    out
+}
+
+/// every script of the project in the game's own script language as it is on disk, the ones on frames too, for the page to
+/// read for mistakes: `{ project, scripts: [{ file, at?, code }] }`
+pub fn scripts_json(fraytools: &Path) -> Result<String, String> {
+    let dir = fraytools.parent().ok_or("project path has no parent")?;
+    let lib = dir.join("library");
+    let mut files = Vec::new();
+    walk(&lib, "hx", &mut files);
+    let mut out: Vec<Value> = files.iter().filter_map(|p| Some(json!({ "file": rel_of(dir, p), "code": std::fs::read_to_string(p).ok()? }))).collect();
+    for (_, path, read) in entities_read(&lib) {
+        let Ok((e, _)) = read else { continue };
+        out.extend(frame_codes(&e).into_iter().map(|(at, code)| json!({ "file": rel_of(dir, &path), "at": at, "code": code })));
+    }
+    Ok(json!({ "project": fraytools.display().to_string(), "scripts": out }).to_string())
 }
 
 /// the folder a file usually lives in, by its kind: where a file brought into the library as a whole goes
@@ -55,6 +103,13 @@ fn kind_folder(file: &Path) -> &'static str {
         "entity" => "library/entities",
         _ => "library",
     }
+}
+
+/// why a file or folder can't be brought into the library, where it can't
+fn not_taken(src: &Path) -> Option<&'static str> {
+    let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    if src.is_dir() { Some("a folder") } else if !src.is_file() { Some("not found") }
+    else if kind_folder(src) == "library" && !["palettes", "json"].contains(&ext.as_str()) { Some("not a kind of file a project uses") } else { None }
 }
 
 /// a picture as the bytes of a PNG file
@@ -188,7 +243,7 @@ fn unique_id(base: &str, path: &Path, ids: &std::collections::HashSet<String>) -
 
 /// one change to the library's files: `{ op: "new", path }` (a script, or with `folder: true` a
 /// folder), `{ op: "rename", from, to }`, `{ op: "delete", path }`, `{ op: "meta", path }` (a file already in the library
-/// given the `.meta` an import would give it), `{ op: "import", into, files, grid? }`
+/// given the `.meta` an import would give it, or the id and export its own lacks), `{ op: "import", into, files, grid? }`
 /// (files from anywhere, copied in; a picture with `grid: { cols, rows, frames? }` comes in cut into its cells),
 /// `{ op: "undo", stamp }` (a change kept in the trash taken back). every file a change writes is prepared before any is
 /// written, and what it replaces is kept in the trash so the change can be undone. says what it did.
@@ -225,8 +280,16 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
         "meta" => {
             let path = library_path(dir, op["path"].as_str().ok_or("which file needs a .meta?")?)?;
             if !path.is_file() { return Err("that file isn't there any more".into()); }
-            if meta_of(&path).exists() { return Err(format!("{} already has a .meta", name_of(&path))); }
             let id = unique_id(&plain_id(&path), &path, &library_ids(&lib).0);
+            // (one that gives a sound or a script no id, or keeps it out of the package, is set right and keeps the rest)
+            if meta_of(&path).exists() {
+                let blank = |m: &Value| m["id"].as_str().unwrap_or("").is_empty();
+                let Some(mut meta) = read_json(&meta_of(&path)).filter(|m| m.is_object() && by_id(&path) && (blank(m) || m["export"] == false)) else { return Err(format!("{} already has a .meta", name_of(&path))) };
+                if blank(&meta) { meta["id"] = json!(id); }
+                meta["export"] = json!(true);
+                plan.write_json(meta_of(&path), &meta)?;
+                return Ok((format!("fixed the .meta of {}", name_of(&path)), format!("Fix .meta of {}", name_of(&path))));
+            }
             plan.write_json(meta_of(&path), &meta_for(&lib, &path, &id))?;
             Ok((format!("gave {} a .meta", name_of(&path)), format!("Add .meta to {}", name_of(&path))))
         }
@@ -268,10 +331,13 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
             let (mut ids, mut guids) = library_ids(&lib);
             let grid = op["grid"].is_object().then(|| (op["grid"]["cols"].as_u64().unwrap_or(1) as u32, op["grid"]["rows"].as_u64().unwrap_or(1) as u32, op["grid"]["frames"].as_u64().map(|n| n as u32)));
             let mut count = 0;
+            let mut left: Vec<String> = Vec::new();
             for file in op["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()) {
                 let src = Path::new(file);
                 let Some(name) = src.file_name() else { continue };
-                if !src.is_file() || name.to_string_lossy().ends_with(".meta") { continue; }
+                // (a .meta comes in with the file it is beside)
+                if name.to_string_lossy().ends_with(".meta") { continue; }
+                if let Some(why) = not_taken(src) { left.push(format!("{} ({why})", name.to_string_lossy())); continue; }
                 let into = if whole { library_path(dir, kind_folder(src))? } else { library_path(dir, asked)? };
                 let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
                 // a GIF or an Aseprite file is not a picture the editor can show: its frames come in as pictures of their own, in a folder named
@@ -313,9 +379,10 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
                 }
                 count += 1;
             }
-            if count == 0 { return Err("no file was brought in".into()); }
+            let left = if left.is_empty() { String::new() } else { format!("; not brought in: {}", left.join(", ")) };
+            if count == 0 { return Err(format!("no file was brought in{left}")); }
             let s = if count == 1 { "" } else { "s" };
-            Ok((format!("brought in {count} file{s}"), format!("Import {count} File{s}")))
+            Ok((format!("brought in {count} file{s}{left}"), format!("Import {count} File{s}")))
         }
         // a movie clip of the project's source package (one native to SSF2), brought in the way a GIF is: its frames as pictures
         // in a folder named after it, each saying how many of the game's frames it is shown for. `{ name }` brings in a clip the

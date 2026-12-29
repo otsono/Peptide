@@ -28,6 +28,8 @@ SDL (the default) or DirectX. it shows once the folder has both, and counts from
   are, so check any that call their old entity's code. in an SSF2 project animations can only be
   copied into the fighter.
 - **Live**: plays the animation you're editing in the running game, next to the draft view.
+  the loop plays the animation that was open when you pressed Live, named beside the loop button.
+  the console says which of your changes the game is playing without.
   the game it started closes when you leave the editor, or after ten minutes out of Live.
 - **Export / Publish**: Export (⌘/Ctrl+E) builds the project's `.fra` into the game's custom
   folder and the project's publish folders, asking first about one outside the project and the

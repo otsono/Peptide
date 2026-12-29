@@ -154,6 +154,74 @@ pub fn rename_labels(swf_bytes: &[u8], clip: u16, renames: &BTreeMap<String, Str
     Ok((swf_out, said))
 }
 
+/// the package with clip `clip`'s own labels changed, every other tag kept byte for byte: each of `gone` (the
+/// one of that name nearest the frame) taken off it, then each of `new` put on its frame. says what was done, and why
+/// one of `new` was not, by its frame
+#[allow(clippy::type_complexity)]
+pub fn put_labels(swf_bytes: &[u8], clip: u16, gone: &[(u16, String)], new: &BTreeMap<u16, String>) -> Result<(Vec<u8>, Vec<String>, Vec<(u16, String)>)> {
+    let buf = swf::decompress_swf(swf_bytes)?;
+    let parsed = swf::parse_swf(&buf)?;
+    let ranges = tag_ranges(&buf.data)?;
+    if ranges.len() != parsed.tags.len() { bail!("the package's tags read as {} and {}", ranges.len(), parsed.tags.len()); }
+    let at = parsed.tags.iter().position(|t| matches!(t, swf::Tag::DefineSprite(s) if s.id == clip)).ok_or_else(|| anyhow!("clip {clip} is not a clip"))?;
+    let swf::Tag::DefineSprite(sprite) = &parsed.tags[at] else { unreachable!() };
+    let (a, b) = ranges[at];
+    let head = u16::from_le_bytes([buf.data[a], buf.data[a + 1]]);
+    let raw = &buf.data[if head & 0x3f == 0x3f { a + 6 } else { a + 2 } + 4..b];
+    let inner = tag_ranges(raw)?;
+    let tags: Vec<&swf::Tag> = sprite.tags.iter().filter(|t| !matches!(t, swf::Tag::End)).collect();
+    if inner.len() != tags.len() { bail!("clip {clip}'s tags read as {} and {}", inner.len(), tags.len()); }
+    // its labels as they are to stay: each one's tag, frame and name
+    let (mut on, mut frames): (Vec<(usize, u16, String)>, u16) = (Vec::new(), 0);
+    for (i, t) in tags.iter().enumerate() {
+        match t {
+            swf::Tag::ShowFrame => frames += 1,
+            swf::Tag::FrameLabel(l) => on.push((i, frames, l.label.to_str_lossy(encoding_rs::WINDOWS_1252).to_string())),
+            _ => {}
+        }
+    }
+    let (mut said, mut not) = (Vec::new(), Vec::new());
+    for (f, name) in gone {
+        let Some(n) = (0..on.len()).filter(|n| on[*n].2 == *name).min_by_key(|n| on[*n].1.abs_diff(*f)) else { continue };
+        said.push(format!("label {name} off frame {}", on.remove(n).1 + 1));
+    }
+    let mut put: BTreeMap<u16, &str> = BTreeMap::new();
+    for (f, name) in new {
+        match on.iter().find(|l| l.1 == *f) {
+            Some(l) if l.2 == *name => {}
+            Some(l) => not.push((*f, format!("frame {} of its clip has the label {}", f + 1, l.2))),
+            None if *f >= frames => not.push((*f, format!("its clip has {frames} frame(s)"))),
+            None => { put.insert(*f, name); said.push(format!("label {name} on frame {}", f + 1)); }
+        }
+    }
+    if said.is_empty() { return Ok((swf_bytes.to_vec(), said, not)) }
+    let (mut bytes, mut frame) = (Vec::<u8>::with_capacity(raw.len() + 64), 0u16);
+    for (i, (t, &(s, e))) in tags.iter().zip(&inner).enumerate() {
+        match t {
+            swf::Tag::FrameLabel(_) if !on.iter().any(|l| l.0 == i) => continue,
+            swf::Tag::ShowFrame => {
+                if let Some(name) = put.get(&frame) {
+                    let label = swf::SwfStr::from_utf8_str(name);
+                    swf::write::write_tag(&swf::Tag::FrameLabel(swf::FrameLabel { label, is_anchor: false }), buf.header.version(), &mut bytes).map_err(|e| anyhow!("writing a label: {e}"))?;
+                }
+                frame += 1;
+            }
+            _ => {}
+        }
+        bytes.extend_from_slice(&raw[s..e]);
+    }
+    let mut out = Vec::with_capacity(buf.data.len() + 64);
+    for (i, &(s, e)) in ranges.iter().enumerate() {
+        if i == at { out.extend(sprite_tag(clip, sprite.num_frames, &bytes)) } else { out.extend_from_slice(&buf.data[s..e]) }
+    }
+    out.extend_from_slice(&[0, 0]);
+    let h = &buf.header;
+    let header = swf::Header { compression: h.compression(), version: h.version(), stage_size: *h.stage_size(), frame_rate: h.frame_rate(), num_frames: h.num_frames() };
+    let mut swf_out = Vec::new();
+    swf::write::write_swf_raw_tags(&header, &out, &mut swf_out).map_err(|e| anyhow!("writing the package: {e}"))?;
+    Ok((swf_out, said, not))
+}
+
 /// the package with one more frame at the end of clip `root`'s timeline, labelled `label`: what the frame
 /// labelled `like` shows, but for the clip it has at `depth`, whose placement there places a new clip,
 /// empty and `frames` long, with `labels` (by frame) in it, linked to `class`. gives the new clip's id
@@ -524,5 +592,22 @@ mod tests {
         assert_eq!((sprite(6).num_frames, labels(sprite(6))), (3, vec!["one".to_string(), "two".into(), "three".into()]));
         assert_eq!((sprite(7).num_frames, crate::swf_timeline::frames(&sprite(7).tags).len(), labels(sprite(7))), (4, 4, vec!["in".to_string()]));
         assert!(parsed.tags.iter().any(|t| matches!(t, swf::Tag::SymbolClass(l) if l.iter().any(|l| l.id == 7 && l.class_name == "Move"))));
+        // a clip's own labels: one moved, one put where another stays, one past its end
+        let (moved, said, not) = put_labels(&out, 7, &[(2, "in".into()), (0, "none".into())], &BTreeMap::from([(1, "in".to_string()), (4, "late".into())])).unwrap();
+        assert_eq!((said.len(), not.iter().map(|n| n.0).collect::<Vec<_>>()), (2, vec![4]), "{said:?} {not:?}");
+        let on = |package: &[u8], id: u16| -> Vec<(u16, String)> {
+            let buf = swf::decompress_swf(package).unwrap();
+            let parsed = swf::parse_swf(&buf).unwrap();
+            let (mut frame, mut on) = (0, vec![]);
+            for t in parsed.tags.iter().find_map(|t| match t { swf::Tag::DefineSprite(s) if s.id == id => Some(&s.tags), _ => None }).unwrap() {
+                match t { swf::Tag::ShowFrame => frame += 1, swf::Tag::FrameLabel(l) => on.push((frame, l.label.to_string_lossy(swf::UTF_8))), _ => {} }
+            }
+            assert_eq!(id == 7, frame == 4);
+            on
+        };
+        assert_eq!(on(&moved, 7), [(1, "in".to_string())]);
+        assert_eq!(on(&moved, 6), on(&out, 6));
+        let (same, said, not) = put_labels(&moved, 7, &[], &BTreeMap::from([(1, "out".to_string())])).unwrap();
+        assert!(same == moved && said.is_empty() && not[0].1.contains("the label in"), "{said:?} {not:?}");
     }
 }

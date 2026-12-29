@@ -1090,7 +1090,16 @@ impl Ssf2Target {
         let _ = self.op(&format!("SETP\tframeRate\t{rate}"));
     }
 
+    /// a match asked for as the game comes up can lose its place to what the title screen was still loading, and never
+    /// loads: one with no stage a third of the way through its allowance is asked for once more
     fn spawn_at(&mut self, args: &SpawnArgs, rate: Option<f64>) -> Result<String> {
+        if let Some(said) = self.spawn_once(args, rate, 3)? { return Ok(said); }
+        if rate.is_some() { self.set_stage_rate(240.0); }
+        self.spawn_once(args, rate, 1)?.ok_or_else(|| anyhow!("the stage {} did not load: is it one of this game's?", args.stage.clone().unwrap_or_else(|| crate::config::Config::load().ssf2_stage())))
+    }
+
+    /// `None`: its stage did not load within that part of the allowance
+    fn spawn_once(&mut self, args: &SpawnArgs, rate: Option<f64>, part: u32) -> Result<Option<String>> {
         // `--versus` (args.force_versus) is a no-op here BY DESIGN: SSF2 has no separate
         // training mode, every match is a versus Game, so the flag that forces versus on
         // Fraymakers is already the only mode on SSF2. Same engine-subset parity as assists
@@ -1202,8 +1211,8 @@ impl Ssf2Target {
         // the stage's song joins what is loading as the stage comes in, and a match started
         // without it can put its fighters at 0,0: everything asked for has to be there too
         let (mut staged, mut ready) = (false, false);
-        let deadline = std::time::Instant::now() + Duration::from_millis(400 * (40 + 15 * (n as u64 - 1)).max(40));
-        while std::time::Instant::now() < deadline {
+        let (began, allowed) = (std::time::Instant::now(), Duration::from_millis(400 * (40 + 15 * (n as u64 - 1)).max(40)));
+        while began.elapsed() < if staged { allowed } else { allowed / part } {
             crate::session::frame_wait(1, Duration::from_millis(400));
             // the resource table is selected before every ask: the settings above leave the
             // match's own objects selected, and CALLS sets cur to what it got. a call that
@@ -1220,10 +1229,10 @@ impl Ssf2Target {
         // the match starts at the game's own rate
         if let Some(r) = rate { self.set_stage_rate(r); }
         // a match started with no stage never comes up, and the next one does not either
-        if !staged { return Err(anyhow!("the stage {stage} did not load: is it one of this game's?")); }
+        if !staged { return Ok(None); }
         self.op("GO")?;
 
-        Ok(format!("spawn {} on {} (versus, {} player(s): lives={}, time={}, damage_ratio={}, loaded={ready})",
-                   chars.join(","), stage, n, ms.lives, ms.time, ms.damage_ratio))
+        Ok(Some(format!("spawn {} on {} (versus, {} player(s): lives={}, time={}, damage_ratio={}, loaded={ready})",
+                   chars.join(","), stage, n, ms.lives, ms.time, ms.damage_ratio)))
     }
 }

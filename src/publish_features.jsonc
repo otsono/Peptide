@@ -32,7 +32,14 @@
     "costumeSettings": false,
     // animations put in any entity, or taken from one into another. a package takes a new one only as a
     // label of its fighter
-    "animationsAnywhere": true
+    "animationsAnywhere": true,
+    // a point on an animation or a stage (where a grab holds, where a fighter enters), set in the editor
+    "points": true,
+    // a floor, a camera box or a death box put into a stage. a package has the pieces its stage came with
+    "stagePieces": true,
+    // what the manifest says of the package beside its names: its id, and each content's id, type and the scripts,
+    // colours and ai it goes by. a package's own code states its content
+    "manifestLinks": true
   },
   "ssf2": {
     "nestedClips": true,
@@ -44,6 +51,9 @@
     "trailInPackage": true,
     "publishForms": true,
     "costumeSettings": true,
-    "animationsAnywhere": false
+    "animationsAnywhere": false,
+    "points": false,
+    "stagePieces": false,
+    "manifestLinks": false
   }
 }

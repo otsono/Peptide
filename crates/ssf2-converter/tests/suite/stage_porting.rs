@@ -170,6 +170,23 @@ fn scenic() -> Stage {
     })
 }
 
+/// a camera background with no clip, a clip its code makes that no package has, and a track none has are noted as missing
+#[test]
+fn what_a_stage_names_that_no_package_has_is_noted() {
+    use ssf2_converter::shared_packages::take_stage_missing;
+    take_stage_missing();
+    written(&Stage::plain().edit(|s| s.camera_art = vec![("meadow_sky".into(), "xPanMultiplier: 0.5, yPanMultiplier: 0.4".into())]));
+    let music = ["bgm_meadow", "bgm_night"];
+    assert_eq!(take_stage_missing().borrowed, music);
+    read_with(&Stage::plain().edit(|s| {
+        s.camera_art = vec![("meadow_sky".into(), "xPanMultiplier: 0.5, yPanMultiplier: 0.4 }, { linkage_id: \"meadow_gone\"".into())];
+        s.members = "\t\toverride public function initialize():void {\n\t\t\tvar c:* = SSF2API.getMCByLinkageName(\"meadow_lost\");\n\t\t}\n".into();
+    }), true);
+    let mut gone = take_stage_missing().borrowed;
+    gone.sort();
+    assert_eq!(gone, ["meadow_gone", "meadow_lost"]);
+}
+
 /// each clip the camera shows follows it as far as it says, or as far as the widest picture leaves
 /// room for where it says nothing, and the written stage says the same
 #[test]

@@ -90,6 +90,7 @@ mod lens; // the page under a piece of glass, as pixels the page can bend
 mod plugins; // the plugins Peptide ships with: a Fraymakers half and an SSF2 half each
 mod native_frames;
 mod native_label;
+mod native_marks;
 mod native_split;
 mod native_project; // the running game's picture inside Peptide's own window (macOS, Windows)
 #[cfg(target_os = "macos")]
@@ -349,7 +350,7 @@ fn main() -> anyhow::Result<()> {
         Some("check") => {
             // `peptide check <project.fraytools>`: what is wrong with a project, one problem a line; exits 1 on an error
             let Some(path) = args.get(2) else { eprintln!("usage: peptide check <project.fraytools>"); std::process::exit(2) };
-            let problems = project_check::check(std::path::Path::new(path));
+            let problems = project_check::check_read(std::path::Path::new(path), &Default::default());
             for p in &problems { println!("{}{}: {}: {}", p.file, p.line.map(|l| format!(":{l}")).unwrap_or_default(), p.level, p.message); }
             if problems.iter().any(|p| p.level == "error") { std::process::exit(1); }
             return Ok(());

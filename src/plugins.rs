@@ -81,12 +81,14 @@ fn trail_list_into(project_dir: &Path) -> Result<()> {
 }
 
 /// what the trail put into a package: the classes it starts from, and the moves it draws on
-pub struct TrailIn { pub hooked: Vec<String>, pub moves: usize }
+/// (and the listed moves it can't: `missing`)
+pub struct TrailIn { pub hooked: Vec<String>, pub moves: usize, pub missing: Vec<String> }
 
 /// the package with the trail plugin in it, when the project lists trails: its code compiled, its
 /// pictures linked, the project's list, boxes and animations as tables, and a call to start it from
-/// each fighter's own `initialize`. `None` when the project lists no trails.
-pub fn trail_into_ssf2(project_dir: &Path, swf: &[u8]) -> Result<Option<(Vec<u8>, TrailIn)>> {
+/// each fighter's own `initialize`. `None` when the project lists no trails. `renames` is the fighter's labels
+/// the project gave another name (as imported, to its name now), and `new` the ones it added.
+pub fn trail_into_ssf2(project_dir: &Path, swf: &[u8], renames: &BTreeMap<String, String>, new: &[&str]) -> Result<Option<(Vec<u8>, TrailIn)>> {
     let lib = project_dir.join("library");
     let (_, _, lister) = crate::trail_view::trail_scripts(&lib);
     let Some((_, code)) = lister else { return Ok(None) };
@@ -122,11 +124,20 @@ pub fn trail_into_ssf2(project_dir: &Path, swf: &[u8]) -> Result<Option<(Vec<u8>
         .context("the trail needs the import's record of the package's animations (conversion_stats.json)")?)?;
     let ranges = stats["clip_frames"].as_object().ok_or_else(|| anyhow!("this project was imported before Peptide kept where each animation's frames are in the package: import it again"))?;
     let mut animations = String::new();
-    for (name, r) in ranges.iter().filter(|(name, _)| moves.contains(name)) {
+    // (the record has the names the package came with: each by its name now, which its label has too)
+    let now = |name: &str| renames.get(name).cloned().unwrap_or_else(|| name.to_string());
+    let mut missing = moves.clone();
+    for (name, r) in ranges.iter().map(|(name, r)| (now(name), r)).filter(|(name, _)| moves.contains(name)) {
         // (a part played backwards or with frames added from the clip's start is not where the frame the clip shows says)
         if r["head"].as_u64().unwrap_or(0) > 0 { continue; }
-        let Some(clip) = r["clip"].as_str() else { continue };
-        animations.push_str(&format!("{}: [{}, {}, {}], ", json_str(name), json_str(clip), r["from"].as_u64().unwrap_or(0), r["to"].as_i64().unwrap_or(-1)));
+        let Some(clip) = r["clip"].as_str().map(now) else { continue };
+        animations.push_str(&format!("{}: [{}, {}, {}], ", json_str(&name), json_str(&clip), r["from"].as_u64().unwrap_or(0), r["to"].as_i64().unwrap_or(-1)));
+        missing.retain(|m| *m != name);
+    }
+    // (one the project added is a label of its own, playing the whole of its clip)
+    for name in new.iter().filter(|n| moves.iter().any(|m| m == *n)) {
+        animations.push_str(&format!("{0}: [{0}, 0, -1], ", json_str(name)));
+        missing.retain(|m| m != name);
     }
 
     // the pictures the trail draws with
@@ -171,7 +182,7 @@ pub fn trail_into_ssf2(project_dir: &Path, swf: &[u8]) -> Result<Option<(Vec<u8>
     let with_code = ssf2_converter::package_code::add_code(swf, "peptide.trail", &abc, &pictures)?;
     let (out, hooked) = ssf2_converter::package_code::call_from(&with_code, "SSF2Character", "initialize", ("peptide.trail", "Ssf2Trail", "attach"))?;
     if hooked.is_empty() { bail!("the package has no fighter whose start the trail can be put in (a class extending SSF2Character with an initialize of its own)"); }
-    Ok(Some((out, TrailIn { hooked, moves: moves.len() })))
+    Ok(Some((out, TrailIn { hooked, moves: moves.len() - missing.len(), missing })))
 }
 
 /// the trail's pictures: `TrailData.pieces`' body, adding each animation of the pieces entity, and

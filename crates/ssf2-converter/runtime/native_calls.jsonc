@@ -165,10 +165,10 @@
   "bringInFront": "{self}.bringInFront({0})",
   "swapDepthGrabbed": "if ({self}.getAllGrabbedFoes() != null && {self}.getAllGrabbedFoes().length > 0) { if ({0} == true) {self}.bringInFront({self}.getAllGrabbedFoes()[0]); else {self}.sendBehind({self}.getAllGrabbedFoes()[0]); }",
   // the one it holds shows one of its own poses, by label (its own script's jump)
-  "grabbedHurtFrame": "",
+  "grabbedHurtFrame": { "code": "", "gap": "grabbedHurtFrame: the pose of the one it holds" },
   // not ported: an effect or clip moved in the drawing order of the stage (this engine draws an
   // effect on the layer it was made on)
-  "pushEffectBehind": "",
+  "pushEffectBehind": { "code": "", "gap": "pushEffectBehind: an effect moved behind it after it is made" },
   // the stage behind the fighters dimmed, as for a final smash, and back
   "darken": { "code": "darkenStage(true)", "helper": "darkenStage" },
   "lighten": { "code": "darkenStage(false)", "helper": "darkenStage" },
@@ -497,7 +497,7 @@
   "attachToFloor": { "code": "floorAttach({self})", "helper": "floorAttach" },
   "forceOnGround": { "code": "floorAttach({self})", "helper": "floorAttach" },
   // a clip moved in the drawing order: this engine draws each object on its own layer
-  "setChildIndex": "",
+  "setChildIndex": { "code": "", "gap": "setChildIndex: a clip moved in the drawing order" },
   // an object drawn in front of the fighters (the piece it names is drawn with it, from the tree)
   "setForeground": "if ({self}.getViewRootContainer != null) stage.getForegroundStructuresContainer().addChild({self}.getViewRootContainer())",
   // the final smash being used, and the cut-in it plays: none here, as on the runtime
@@ -636,17 +636,17 @@
   "camUnfocus": "match.getCamera().deleteTimedTarget({self})",
   "dispose": "null",
   "endFinalCutscene": "null",
-  "lightFlash": "null",
+  "lightFlash": { "code": "null", "gap": "lightFlash: the screen's flash" },
   // an item lying free within its reach taken up, as a press would take it up: whether one was
   "pickupItem": {"code": "pickUpNear({self})", "helper": "pickUpNear", "returns": "bool"},
   "playCpuInputs": "null",
   "removeStageFocus": {"code": "stageFocus(0)", "helper": "stageFocus"},
   "resetCpuInputs": "null",
-  "setCamBoxSize": "null",
+  "setCamBoxSize": { "code": "null", "gap": "setCamBoxSize: the room the camera keeps around it" },
   "setAccelFriction": {"code": "null", "returns": "object", "gap": "setAccelFriction: a surface's own friction"},
   "setDecelFriction": {"code": "null", "returns": "object", "gap": "setDecelFriction: a surface's own friction"},
   "setCpuQueue": "null",
-  "setFinalMeter": "null",
+  "setFinalMeter": { "code": "null", "gap": "setFinalMeter: a final smash meter set by code" },
   "setMode": "null",
   // the camera framing the whole stage for a while (in the source's frames), its fighters
   // not followed (`CameraMode.STAGE`), then going back to them

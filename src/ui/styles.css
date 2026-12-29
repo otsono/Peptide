@@ -909,6 +909,7 @@
   .tv-stage .tv-corner,.tv-stage .tv-strip{opacity:var(--near,.3);transition:opacity .12s;}
   #live-roll .ds{font-weight:var(--w-bold);letter-spacing:.02em;} #live-roll .dbg{font-size:var(--fs-label);color:var(--muted);white-space:normal;margin-top:2px;}
   #live-clip{display:flex;align-items:center;gap:1px;font-size:var(--fs-callout);color:var(--label);font-variant-numeric:tabular-nums;} #live-clip[hidden]{display:none;}
+  #live-move{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-callout);color:var(--label);} #live-move[hidden]{display:none;}
   #live-volume{width:72px;margin:0 6px 0 2px;}
   .tv-strip .sep{width:1px;height:18px;background:var(--border);margin:0 4px;}
   .tv-strip .tv-ic.rec{color:#fff;background:var(--red);animation:tvrec 1.1s ease-in-out infinite;}
@@ -2040,7 +2041,7 @@
 .app-log{ flex:none; max-height:34%; overflow-y:auto; display:flex; flex-direction:column; gap:1px; padding:4px 8px; border-bottom:1px solid var(--sep); }
 .app-log:empty{ display:none; }
 .app-log .ln{ display:flex; gap:8px; font-family:var(--mono); font-size:var(--fs-label); color:var(--label); white-space:pre-wrap; word-break:break-word; user-select:text; }
-.app-log .ln .at{ flex:none; color:var(--label-3); } .app-log .ln.err .tx{ color:var(--danger, #e5534b); } .app-log .ln.ok .tx{ color:var(--green, #57ab5a); }
+.app-log .ln .at{ flex:none; color:var(--label-3); } .app-log .ln.err .tx{ color:var(--danger, #e5534b); } .app-log .ln.ok .tx{ color:var(--green, #57ab5a); } .app-log .ln.warn .tx{ color:var(--orange); }
 /* the Live loading card, over the panels in the middle of the stage (under dialogs and menus alone) */
 .stage-load-card.over{ position:fixed; z-index:690; transform:translate(-50%,-50%); }
 /* a card's picture fills the card's width, whatever its button lays its content out as */

@@ -188,6 +188,9 @@ pub struct HitboxStatsMapping {
     /// A write carrying one is rejected WHOLE, so they are dropped from runtime writes.
     #[serde(default)]
     pub no_counterpart: Vec<String>,
+    /// Source box fields that no field above takes and that leave no gap when a box states them.
+    #[serde(default)]
+    pub unsaid: Vec<String>,
     /// The stats this engine HAS. Anything a source write names that is not in here
     /// has nothing to land on, and the engine refuses the whole write for it.
     #[serde(default)]
@@ -945,6 +948,10 @@ pub struct ProjectileTables {
     /// projectile's script or at the spawn). Kept out of the "no mapping" TODOs.
     #[serde(default)]
     pub handled_in_script: Vec<HandledElsewhere>,
+    /// Source keys that are neither above nor a gap: what an item states, and what every projectile
+    /// or its boxes are given.
+    #[serde(default)]
+    pub unsaid: Vec<String>,
     /// What a projectile has when it states nothing: the source's own starting values, in its
     /// own units, applied the same way a stated one is.
     #[serde(default)]

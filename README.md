@@ -110,7 +110,7 @@ peptide convert mario.ssf      # → a Fraymakers character you can keep buildin
 opening an `.ssf` or `.swf` in the app instead makes a FrayTools project that keeps
 SSF2's own code and publishes back to SSF2: fighters, stages, music and the game's shared
 packages. its animations are the file's own frame labels. File → Convert to Fraymakers makes a
-Fraymakers copy of it later, your edits included. New Project → SSF2 starts a fighter, stage or
+Fraymakers copy of it later, your edits included (all but trails, which are added again there). New Project → SSF2 starts a fighter, stage or
 music project from the official template, written in SSF2's code. a music package converts to a
 Fraymakers music project. when a file uses things kept in other SSF2 files (`misc.ssf`'s costumes,
 another fighter's projectile or sound) and they aren't beside it or in your SSF2 install, Peptide

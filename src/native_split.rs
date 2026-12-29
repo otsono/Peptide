@@ -44,9 +44,16 @@ impl Edits {
         self.changes.iter().filter_map(|c| Some((on(c)?, c))).any(|(k, c)| o.changes.iter().any(|d| on(d) == Some(k) && !c.alike(d)))
     }
     fn none(&self) -> bool { self.changes.is_empty() && self.code.is_empty() && self.longer == 0 }
+    /// whether they change the frames of the clip itself (the animations' other clips are planned with it)
+    fn on_clip(&self) -> bool {
+        self.changes.iter().any(|c| match c {
+            Change::Move { clip, .. } | Change::Swap { clip, .. } | Change::Gone { clip, .. } | Change::Add { clip, .. } | Change::Clip { clip, .. } | Change::Order { clip, .. } | Change::Fade { clip, .. } => *clip == COPY,
+            Change::Length { .. } | Change::Copy { .. } | Change::Point { .. } => false,
+        })
+    }
 }
 
-/// each clip the fighter's timeline places more than once, with what its labels show of it
+/// each clip two or more of the fighter's labels show, with what they show of it
 /// and every label in its order
 fn units(swf_bytes: &[u8], root: &Root) -> Result<(BTreeMap<u16, Vec<Unit>>, Vec<String>)> {
     let buf = swf::decompress_swf(swf_bytes)?;
@@ -79,7 +86,7 @@ fn units(swf_bytes: &[u8], root: &Root) -> Result<(BTreeMap<u16, Vec<Unit>>, Vec
             _ => {}
         }
     }
-    out.retain(|_, l| l.len() > 1);
+    out.retain(|_, l| l.len() > 1 || l.iter().any(|u| u.labels.len() > 1));
     Ok((out, order))
 }
 
@@ -98,6 +105,9 @@ fn split_up(record: &mut Record, root: &Root, splits: &[(Split, String)]) {
     }
 }
 
+/// the id a unit's edits are planned under, for the copy of their clip
+const COPY: u16 = u16::MAX - 1000;
+
 /// a unit's edits: the project with no animation but the unit's, planned on a copy of the clip of its own
 fn edits(dir: &Path, swf_bytes: &[u8], record: &Record, root: &Root, unit: &Unit, clip: u16, class: &str, entity: &Value, painters: &HashMap<String, Painter>) -> Result<Edits> {
     let ids: BTreeSet<&str> = unit.labels.iter().filter_map(|l| root.timeline.1.get(l)).map(String::as_str).collect();
@@ -110,7 +120,7 @@ fn edits(dir: &Path, swf_bytes: &[u8], record: &Record, root: &Root, unit: &Unit
         .filter_map(|(anims, was)| { let id = root.timeline.1.get(anims.first()?)?; let a = e["animations"].as_array()?.iter().find(|a| a["$id"] == id.as_str())?; Some(native_frames::total_of(&e, a) as i64 - was as i64) })
         .max_by_key(|n| n.abs()).unwrap_or(0);
     // (kept as it is recorded where it is the copy's length that is asked about, too)
-    let copy = Split { id: u16::MAX - 1000, of: clip, labels: unit.labels.clone(), class: Some(class.to_string()) };
+    let copy = Split { id: COPY, of: clip, labels: unit.labels.clone(), class: Some(class.to_string()) };
     let mut r = Record {
         boxes: record.boxes.iter().filter(|k| mine(&k.entity, &k.anims)).cloned().collect(),
         images: Images { layers: record.images.layers.iter().filter(|k| mine(&k.entity, &k.anims)).cloned().collect(), painters: BTreeMap::new() },
@@ -161,6 +171,23 @@ pub fn fit(dir: &Path, swf_bytes: &[u8], record: &mut Record, entities: &[(Strin
             let mut groups: Vec<Vec<usize>> = Vec::new();
             for i in order {
                 match groups.iter_mut().find(|g| g.iter().all(|j| !all[i].at_odds(&all[*j]))) { Some(g) => g.push(i), None => groups.push(vec![i]) }
+            }
+            // (animations that keep one clip, changed on some of them alone)
+            let changes = |e: &Edits, labels: &[String]| e.on_clip() || (!e.code.is_empty() && record.shown.iter().any(|s| s.class == class && labels.iter().any(|l| root.timeline.1.get(l) == Some(&s.id))));
+            for g in groups.iter().filter(|g| g.iter().any(|i| changes(&all[*i], &list[*i].labels))) {
+                let (mut edited, mut left) = (Vec::new(), Vec::new());
+                for (i, u) in g.iter().map(|i| (*i, &list[*i])) {
+                    for l in &u.labels {
+                        let Some(name) = root.timeline.1.get(l).and_then(|id| entity["animations"].as_array()?.iter().find(|a| a["$id"] == id.as_str())?["name"].as_str()) else { continue };
+                        let one = [l.clone()];
+                        let on = if u.labels.len() == 1 { changes(&all[i], &one) } else {
+                            changes(&edits(dir, swf_bytes, record, root, &Unit { frame: u.frame, depth: u.depth, labels: one.to_vec() }, clip, &class, entity, &painters)?, &one)
+                        };
+                        if on { edited.push(name) } else { left.push(name) }
+                    }
+                }
+                edited.sort_unstable();
+                if !edited.is_empty() { apart.not_written.extend(left.iter().map(|l| crate::native_marks::beside(&format!("{} {l}", root.entity), &edited))); }
             }
             for g in &groups[1..] {
                 let first = groups[0][0];

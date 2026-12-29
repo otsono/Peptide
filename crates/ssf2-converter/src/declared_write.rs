@@ -259,6 +259,26 @@ pub(crate) fn encode(v: f64, boolean: bool, doubles: &mut Vec<f64>) -> Vec<u8> {
     out
 }
 
+/// what `want` leaves out of what the package declares (`has`), the widest part that is gone named once, and the texts it
+/// states another way: only a number can be put in
+fn unwritable(has: &Declared, want: &Declared, now: &BTreeMap<String, f64>, wanted: &BTreeMap<String, f64>) -> Vec<String> {
+    let states = |part: &str| wanted.range(format!("{part}.")..).next().is_some_and(|(k, _)| k.starts_with(part) && k[part.len()..].starts_with('.'));
+    let gone: std::collections::BTreeSet<&str> = now.keys().filter(|k| !wanted.contains_key(*k)).map(|k| {
+        let mut part = k.as_str();
+        while let Some((up, _)) = part.rsplit_once('.') { if !up.contains('.') || states(up) { break } part = up; }
+        part
+    }).collect();
+    let mut out: Vec<String> = gone.into_iter().map(|p| format!("{p}: taken out, but the package still states it")).collect();
+    let mut texts = |at: String, has: &BTreeMap<String, String>, want: &BTreeMap<String, String>| {
+        let names: std::collections::BTreeSet<&String> = has.keys().chain(want.keys()).collect();
+        out.extend(names.into_iter().filter(|k| has.get(*k) != want.get(*k)).map(|k| format!("{at}.{k}: a text, and only numbers are written")));
+    };
+    // (a project may keep none of the fighter's texts: it was laid out before they were)
+    if let (Some(h), Some(w)) = (&has.stats, &want.stats) { if !w.names.is_empty() { texts("stats".into(), &h.names, &w.names); } }
+    for (name, h) in &has.projectiles { if let Some(w) = want.projectiles.get(name) { texts(format!("projectiles.{name}"), &h.names, &w.names); } }
+    out
+}
+
 /// the package's SWF with `fighter`'s declared values as `want` states them, where they differ
 /// from what it declares now.
 pub fn write_into(swf: &[u8], fighter: &str, want: &Declared) -> anyhow::Result<(Vec<u8>, Written)> {
@@ -271,6 +291,7 @@ pub fn write_into(swf: &[u8], fighter: &str, want: &Declared) -> anyhow::Result<
             if has.stats.is_none() && has.attacks.is_empty() && has.projectiles.is_empty() { continue; }
             let now = numbers(&has);
             let differ: Vec<(&String, f64)> = wanted.iter().filter(|(k, v)| now.get(*k).is_none_or(|n| n.to_bits() != v.to_bits() && !(n.is_nan() && v.is_nan()))).map(|(k, v)| (k, *v)).collect();
+            written.not_written.extend(unwritable(&has, want, &now, &wanted));
             if differ.is_empty() { break; }
             let (t, origins) = tagged(&lossy);
             let tags = numbers(&read(&t, fighter));

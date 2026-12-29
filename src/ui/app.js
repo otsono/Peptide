@@ -2448,12 +2448,25 @@
     }
     convFinish(res, opening);
   };
-  // the first ten of a list, under the text of the question being asked
-  function askList(items){
+  // the first ten of a list, under the text of the question being asked. `rest`: where the others are
+  function askList(items, rest){
     const ul=document.createElement("ul"); ul.className="ask-list";
     items.slice(0, 10).forEach(n=>{ const li=document.createElement("li"); li.textContent=n; ul.appendChild(li); });
-    if(items.length>10){ const li=document.createElement("li"); li.textContent=(items.length-10)+" more"; ul.appendChild(li); }
+    if(items.length>10){ const li=document.createElement("li"); li.textContent=(items.length-10)+" more"+(rest||""); ul.appendChild(li); }
     $("ask").querySelector("p").after(ul);
+  }
+  // what a conversion warns of and what it left out, in one dialog
+  const LEFT_REST=", in port_report.json in the project's folder";
+  function convTold(warned, left){
+    if(!warned.length&&!left.length) return;
+    const all=warned.concat(left.map(l=>"left out: "+l));
+    appAsk(warned.length?"Converted With Warnings":"Parts Left Out", warned.length?"The project is made, with these warnings.":"The project is made, without these parts of its source.",
+      [{ label:"Copy", quiet:true, act:()=>ctxCopy(all.join("\n")) }, { label:"OK", primary:true }]);
+    if(left.length) askList(left, LEFT_REST);
+    if(!warned.length) return;
+    // (each list goes in right under the text: the last one put in is the first one read)
+    if(left.length){ const p=document.createElement("p"); p.textContent="These parts of its source are left out."; $("ask").querySelector("p").after(p); }
+    askList(warned);
   }
   // the files picked for what a conversion found missing: the same conversion again, searching them
   window.onMissingPicked = function(paths){
@@ -2468,7 +2481,7 @@
     // (an SSF2 file opened: its new project opens in the editor)
     const made=(res.files||[])[0];
     if(opening){ if(made){ showScreen("trail"); ipcSend("@@trail:reload:"+JSON.stringify({ project:made }));
-      const warned=res.warnings||[]; if(warned.length){ appAsk("Converted With Warnings", "The project is made, with these warnings.", [{ label:"Copy", quiet:true, act:()=>ctxCopy(warned.join("\n")) }, { label:"OK", primary:true }]); askList(warned); } } else toast("Couldn't open "+opening.name+": there's no project in it", "err"); return; }
+      convTold(res.warnings||[], res.leftOut||[]); } else toast("Couldn't open "+opening.name+": there's no project in it", "err"); return; }
     convHero(res);
     let html = "<span class='rok'>Converted "+escapeHtml((res.characters||[]).join(", "))+"</span>\n";
     html += "into "+escapeHtml(res.projectDir||"")+"\n";
@@ -2476,6 +2489,12 @@
     if((res.warnings||[]).length){
       html += "\n<span class='rwarn'>"+res.warnings.length+" warning(s):</span>\n";
       res.warnings.forEach(w=>{ html += "<span class='rwarn'>  • "+escapeHtml(w)+"</span>\n"; });
+    }
+    const left=res.leftOut||[];
+    if(left.length){
+      html += "\n<span class='rwarn'>left out:</span>\n";
+      left.slice(0, 10).forEach(l=>{ html += "<span class='rwarn'>  • "+escapeHtml(l)+"</span>\n"; });
+      if(left.length>10) html += "<span class='rwarn'>  • "+(left.length-10)+" more"+LEFT_REST+"</span>\n";
     }
     // Offer to add the Fraymakers publish folder (so publishing goes into the game).
     const c=(res.characters||[])[0];
@@ -2540,8 +2559,10 @@
   // ── jobs on a project (the packer's publish): run from the editor's
   // menus for the open project, or for one picked; what a job says while it runs shows where the user is, its result in a dialog
   function jobSay(msg){ if($("screen-trail").classList.contains("active")) trailStatus(msg||"working…"); else if($("screen-console").classList.contains("active")&&msg) add("system", msg); }
-  function jobDone(ok, msg){ trailStatus(""); if(ok&&String(msg||"").split("\n").length<=2&&String(msg||"").length<=160){ toast(msg||"Done", "ok"); return; } appAsk(ok?"Done":"Failed", String(msg||""), [{ label:"Copy", quiet:true, act:()=>ctxCopy(msg||"") }, { label:"Close", primary:true }]); }
-  function runPack(project, own){ if(!project) return; jobSay("publishing…"); ipcSend("@@pack:"+JSON.stringify({ project:project, own:!!own })); }
+  function jobDone(ok, msg){ trailStatus(""); if(ok&&!/\nWarning: /.test(msg||"")&&String(msg||"").split("\n").length<=2&&String(msg||"").length<=160){ toast(msg||"Done", "ok"); return; } appAsk(ok?"Done":"Failed", String(msg||""), [{ label:"Copy", quiet:true, act:()=>{ ctxCopy(msg||""); jobThen(); } }, { label:"Close", primary:true, act:jobThen }], jobThen); $("ask").job=true; }
+  // (what is asked after a result waits until it has been read)
+  let jobNext=null; function jobThen(){ const f=jobNext; jobNext=null; if(f) f(); }
+  function runPack(project){ if(!project) return; jobSay("publishing…"); ipcSend("@@pack:"+JSON.stringify({ project:project })); }
   function publishPick(){ pickFileCb("fraytools", path=>{ if(path) runPack(path); }); }
   // the not-built prompt's publish finished: on success the boot picks back up (READY spawns
   // into the chat); on failure the prompt comes back so they can retry or cancel
@@ -2559,7 +2580,8 @@
   // prompt asked for it, straight on into the boot
   // publish folders outside the project and the game, which a publish skipped: asked once, the answer kept on this computer
   window.onPublishAsk = function(project, folders){
-    const say=yes=>{ ipcSend("@@places:"+JSON.stringify({ project, folders, yes })); if(yes) runPack(project, true); };
+    if($("ask")&&$("ask").job){ jobNext=()=>onPublishAsk(project, folders); return; }
+    const say=yes=>{ ipcSend("@@places:"+JSON.stringify({ project, folders, yes })); if(yes) runPack(project); };
     appAsk("Export to "+(folders.length>1?"These Folders":"This Folder")+"?", "This project publishes outside its own folder.",
       [{ label:"Don't Export", quiet:true, act:()=>say(false) }, { label:"Export", primary:true, act:()=>say(true) }]);
     askList(folders);
@@ -2661,7 +2683,7 @@
     const startPack=()=>{
       flowState="building"; pendingBuildBoot=true;
       modalWorking("Publishing “"+_buildChar+"”…","Building its package.");
-      ipcSend("@@pack:"+JSON.stringify({project:_buildProject}));
+      ipcSend("@@pack:"+JSON.stringify({project:_buildProject, boot:true}));
     };
     if(TRAIL.data&&TRAIL.data.path===_buildProject&&appDirty()){
       TRAIL.afterSave=startPack;

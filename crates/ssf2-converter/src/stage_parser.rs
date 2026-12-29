@@ -2337,6 +2337,7 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
                     match shared {
                         Some(f) => { log::info!("the stage's code makes a clip '{name}' by linkage, drawn out of a shared package"); f }
                         None => {
+                            crate::shared_packages::note_stage_missing(&name);
                             log::warn!("the stage's code makes a clip '{name}' by linkage and no package carries one by that name");
                             continue;
                         }
@@ -4516,6 +4517,7 @@ fn render_art_layers(
                 let Some(cid) = sym_names.iter()
                     .find(|(id, n)| clip_name_is(n, &want) && sprites.contains_key(id))
                     .map(|(id, _)| *id) else {
+                        crate::shared_packages::note_stage_missing(&bg.linkage_id);
                         log::warn!("stage declares the camera background '{}' and no clip by that \
                                     name is in the package", bg.linkage_id);
                         continue

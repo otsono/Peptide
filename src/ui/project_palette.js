@@ -201,7 +201,8 @@
     if(f.text==null) return;
     trailCodeFlush(); const mine=Object.keys((d.run||{}).paths||{}).find(id=>d.run.paths[id]===f.path);
     if(TRAIL.edits["file:"+f.path]===undefined||TRAIL.docs[f.path]===undefined) TRAIL.docs[f.path]=f.text; if(!editsHeld()[f.path]){ TRAIL.stamps[f.path]=f.stamp; if(mine) d.run.objects[mine]=f.text; }      // (an edit keeps the text and the stamp it was made over)
-    if(ED.statAsked&&ED.statAsked[f.path]===true){ ED.statAsked[f.path]=1; trailStage(); if(!ED.sel||ED.sel.kind==="layer"||ED.sel.kind==="trail") trailVars(); if(TRAIL.codeOn&&TRAIL.code==="file:"+f.path) trailCodeFill(); return; }
+    if(ED.statAsked&&ED.statAsked[f.path]===true){ ED.statAsked[f.path]=1; trailStage(); if(!ED.sel||ED.sel.kind==="layer"||ED.sel.kind==="trail") trailVars(); if(TRAIL.codeOn&&TRAIL.code==="file:"+f.path) trailCodeFill();
+      const w=ED.dupWait; if(w&&w.path===f.path){ ED.dupWait=null; const now=trailNow(); if(now&&now.name===w.name) edLayerDuplicate(w.id); } return; }
     if(/\.palettes$/i.test(f.path)){ const asked=PAL.asked===f.path; PAL.asked=null; if(PAL.pending){ const q=PAL.pending; PAL.pending=null; palPreview(q.guid, q.url); return; } if(asked){ palDraw(); return; } palOpen(f.path); return; }
     TRAIL.code=mine?"obj:"+mine:"file:"+f.path; if(!TRAIL.codeOn) trailToggleCode(); else trailCodeFill();
     ED.sel={ kind:"file", file:{ path:f.path } }; trailVars();
@@ -216,7 +217,7 @@
   function edEntKey(path){ const e=edEntOf(path); return e?e.file:path.split("/").pop().replace(/\.entity$/, ""); }
   function edEntPath(key){ const e=((TRAIL.data||{}).entities||[]).find(x=>x.file===key); return e?e.path:null; }
   function edIsStage(stem){ const e=((TRAIL.data||{}).entities||[]).find(x=>x.file===stem); return !!e&&String(e.kind||"").toUpperCase()==="STAGE"; }
-  // PROJECT SETTINGS, in Properties: the project file's frame rate and publish folders, and the manifest (the package's id and
+  // PROJECT SETTINGS, in Properties: the project file's pixel snap and publish folders, and the manifest (the package's id and
   // each thing it declares, with the scripts that are its code, stats and costumes). each is changed in its own file's text
   const PROJ_MANIFEST="library/manifest.json", PROJ_LINKS=["scriptId","objectStatsId","animationStatsId","hitboxStatsId","costumesId","aiId"];
   function projNow(path){ const k="file:"+path, text=TRAIL.edits[k]!==undefined?TRAIL.edits[k]:TRAIL.docs[path]; if(text==null) return null; try{ return JSON.parse(text); }catch(x){ return null; } }
@@ -240,6 +241,9 @@
   function projManifest(fn){ projChange(PROJ_MANIFEST, fn); }
   // what the project is tested with in the game (peptide.json's test): a fighter for a project of none, and a stage
   function projTest(key, value){ projChange("peptide.json", v=>{ const t=v.test=v.test||{}; if(value) t[key]=value; else delete t[key]; if(!Object.keys(t).length) delete v.test; }); }
+  // (which of the two Live uses: a fighter plays as itself, a stage on itself, and music on Live's own stage)
+  function projTests(d, M){ const has=k=>((M&&M.content)||[]).some(c=>c&&c.type===k&&c.id), own=!!(d.run&&d.run.fighter)||has("character");
+    return own?["stage"]:has("stage")||(has("music")&&!has("assist"))?["fighter"]:["fighter", "stage"]; }
   function projContent(i, key, value){ projManifest(v=>{ const c=(v.content||[])[i]; if(!c) return false; if(value===""&&key!=="id"&&key!=="type") delete c[key]; else c[key]=value; }); }
   function projContentAdd(){ appPrompt("New Content", "", "Add", id=>projManifest(v=>{ if((v.content=v.content||[]).some(c=>c.id===id)) return false; v.content.push({ id:id, type:"customApiObject" }); })); }
   function projContentDrop(i){ projManifest(v=>{ if(!(v.content||[])[i]) return false; v.content.splice(i, 1); }); }
@@ -247,22 +251,20 @@
   function projPropsHtml(){         // the project file's and the manifest's settings, as rows (Properties, and Project Settings for the open project)
     const d=TRAIL.data, P=projNow(d.projectFile), M=projNow(PROJ_MANIFEST), esc=t=>trailEsc(t==null?"":t).replace(/"/g, "&quot;"), row=(k, v)=>"<tr class='own'><td class='k'>"+k+"</td><td class='v'>"+v+"</td></tr>";
     let h="<div class='tv-h'>"+trailEsc(String(d.projectFile||"").replace(/\.fraytools$/, ""))+"</div>";
-    if(P){ h+="<table class='tv-vars'>"+row("frame rate", "<input type='number' min='1' step='1' value='"+(+P.frame_rate||60)+"' onchange=\"projSet('frame_rate', Math.max(1, Math.round(+this.value||60)))\">")
-        +row("snap to pixel", "<select onchange=\"projSet('snapToPixel', this.value==='yes')\"><option"+(P.snapToPixel?" selected":"")+">yes</option><option"+(P.snapToPixel?"":" selected")+">no</option></select>")+"</table>";
+    if(P){ h+="<table class='tv-vars'>"+row("snap to pixel", "<select onchange=\"projSet('snapToPixel', this.value==='yes')\"><option"+(P.snapToPixel?" selected":"")+">yes</option><option"+(P.snapToPixel?"":" selected")+">no</option></select>")+"</table>";
       h+="<div class='l-label'>Publish folders</div><table class='tv-vars'>"+(P.publishFolders||[]).map((f, i)=>"<tr class='own'>"+(edCan("publishForms")||projFormOf(f.id)?"<td style='width:104px'><select aria-label='File Type' onchange='projFolderForm("+i+", this.value)'>"
           +(edCan("publishForms")?PROJ_FORMS.concat(projFormOf(f.id)?[]:[""]):[projFormOf(f.id), ""]).map(k=>"<option value='"+k+"'"+(projFormOf(f.id)===k?" selected":"")+">"+(k?k.toUpperCase():"Fraymakers")+"</option>").join("")+"</select></td>":"")+"<td class='v'><input value=\""+esc(f.path)+"\" onchange='projFolder("+i+", this.value)'></td><td style='width:26px'><button class='tv-ic' title='Remove' onclick='projFolder("+i+", null)'>"+PAL_ICONS.del+"</button></td></tr>").join("")
         +"</table><div class='tv-row' style='margin:4px 0 0;'><button class='tv-ic' title='Add a publish folder' onclick=\"appPrompt('Publish folder', './build', 'Add', p=>projFolder(1e9, p))\">"+PAL_ICONS.add+"</button></div>"; }
-    const T=(projNow("peptide.json")||{}).test||{};
-    h+="<div class='l-label'>Testing</div><table class='tv-vars'>"+row("fighter", "<input value=\""+esc(T.fighter)+"\" placeholder='Default' spellcheck='false' onchange=\"projTest('fighter', this.value.trim())\">")
-      +row("stage", "<input value=\""+esc(T.stage)+"\" placeholder='Default' spellcheck='false' onchange=\"projTest('stage', this.value.trim())\">")+"</table>";
-    if(M){ const ids=Object.keys(d.scriptIds||{}).sort(), pals=(d.palettes||[]).map(p=>p.id).filter(Boolean), types=["character","characterAi","projectile","assist","customApiObject","customGameObject","stage","music","matchRules"];
-      h+="<div class='l-label'>Package</div><table class='tv-vars'>"+row("resource id", "<input value=\""+esc(M.resourceId)+"\" onchange=\"projManifest(v=>{ v.resourceId=this.value.trim(); })\">")+"</table>";
+    const T=(projNow("peptide.json")||{}).test||{}, tests=projTests(d, M);
+    if(tests.length) h+="<div class='l-label'>Testing</div><table class='tv-vars'>"+tests.map(k=>row(k, "<input value=\""+esc(T[k])+"\" placeholder='Default' spellcheck='false' onchange=\"projTest('"+k+"', this.value.trim())\">")).join("")+"</table>";
+    if(M){ const ids=Object.keys(d.scriptIds||{}).sort(), pals=(d.palettes||[]).map(p=>p.id).filter(Boolean), types=["character","characterAi","projectile","assist","customApiObject","customGameObject","stage","music","matchRules"], links=edCan("manifestLinks");
+      if(links) h+="<div class='l-label'>Package</div><table class='tv-vars'>"+row("resource id", "<input value=\""+esc(M.resourceId)+"\" onchange=\"projManifest(v=>{ v.resourceId=this.value.trim(); })\">")+"</table>";
       (M.content||[]).forEach((c, i)=>{ const ty=types.indexOf(c.type)<0&&c.type?types.concat([c.type]):types, pick=(key, list)=>"<select onchange=\"projContent("+i+",'"+key+"',this.value)\"><option value=''></option>"+(list.indexOf(c[key])<0&&c[key]?list.concat([c[key]]):list).map(x=>"<option"+(x===c[key]?" selected":"")+">"+trailEsc(x)+"</option>").join("")+"</select>";
-        h+="<div class='l-label' style='display:flex;align-items:center;justify-content:space-between;'><span>"+trailEsc(c.id||"content")+"</span><button class='tv-ic' title='Remove this content' onclick='projContentDrop("+i+")'>"+PAL_ICONS.del+"</button></div><table class='tv-vars'>"
-          +row("id", "<input value=\""+esc(c.id)+"\" onchange=\"projContent("+i+",'id',this.value.trim())\">")+row("type", "<select onchange=\"projContent("+i+",'type',this.value)\">"+ty.map(x=>"<option"+(x===c.type?" selected":"")+">"+trailEsc(x)+"</option>").join("")+"</select>")
+        h+="<div class='l-label' style='display:flex;align-items:center;justify-content:space-between;'><span>"+trailEsc(c.id||"content")+"</span>"+(links?"<button class='tv-ic' title='Remove this content' onclick='projContentDrop("+i+")'>"+PAL_ICONS.del+"</button>":"")+"</div><table class='tv-vars'>"
+          +(!links?"":row("id", "<input value=\""+esc(c.id)+"\" onchange=\"projContent("+i+",'id',this.value.trim())\">")+row("type", "<select onchange=\"projContent("+i+",'type',this.value)\">"+ty.map(x=>"<option"+(x===c.type?" selected":"")+">"+trailEsc(x)+"</option>").join("")+"</select>"))
           +row("name", "<input value=\""+esc(c.name)+"\" onchange=\"projContent("+i+",'name',this.value)\">")+row("description", "<input value=\""+esc(c.description)+"\" onchange=\"projContent("+i+",'description',this.value)\">")
-          +PROJ_LINKS.map(k=>row(k.replace(/Id$/, "").replace(/([A-Z])/g, " $1").toLowerCase(), pick(k, k==="costumesId"?pals:k==="aiId"?(M.content||[]).map(x=>x.id).filter(x=>x&&x!==c.id):ids))).join("")+"</table>"; });
-      h+="<div class='tv-row' style='margin:8px 0 0;'><button class='tv-ic' title='Add content' onclick='projContentAdd()'>"+PAL_ICONS.add+"</button></div>"; }
+          +(links?PROJ_LINKS:[]).map(k=>row(k.replace(/Id$/, "").replace(/([A-Z])/g, " $1").toLowerCase(), pick(k, k==="costumesId"?pals:k==="aiId"?(M.content||[]).map(x=>x.id).filter(x=>x&&x!==c.id):ids))).join("")+"</table>"; });
+      if(links) h+="<div class='tv-row' style='margin:8px 0 0;'><button class='tv-ic' title='Add content' onclick='projContentAdd()'>"+PAL_ICONS.add+"</button></div>"; }
     return h;
   }
   // ── GITHUB, in Settings: the app's, not a project's. sign in with github, how new repositories are made
@@ -762,17 +764,21 @@
         k.length=f-at; l.keyframes.splice(i+1, 0, made); return made; } at+=k.length; }
     return l.keyframes[l.keyframes.length-1];
   }
+  // the keyframe's script is now this: an edit of its code, and shown where the script is open
+  function edSoundCode(now, l, k, code){ const key="frame:"+now.name+"|"+l.id+"|"+k.id; codeKeep(key, code); if(TRAIL.boxKey===key) trailCodeFill(); }
+  // (and in every other window, whose box may have that script open)
+  function edSoundTold(){ if(peerAny()){ peerTell(); peerCall("all", "trailCodeDrop"); } }
   function edSoundAdd(id, f, quiet, layer){
-    const now=trailNow(); if(!now||!now.move||!id) return; edTouch(now); let l=(layer&&now.move.layers.find(x=>x.id===layer&&x.type==="FRAME_SCRIPT"&&!x.locked))||now.move.layers.find(x=>x.type==="FRAME_SCRIPT"&&!x.locked);
+    trailCodeFlush(); const now=trailNow(); if(!now||!now.move||!id) return; edTouch(now); let l=(layer&&now.move.layers.find(x=>x.id===layer&&x.type==="FRAME_SCRIPT"&&!x.locked))||now.move.layers.find(x=>x.type==="FRAME_SCRIPT"&&!x.locked);
     if(!l){ l={ id:edUid(), name:"Scripts", type:"FRAME_SCRIPT", kind:null, hidden:false, locked:false, language:edScriptLang(), keyframes:[{ id:edUid(), start:0, length:Math.max(1, now.move.total||1), symbol:null, name:null, code:"", tweened:null }] }; now.move.layers.push(l); }
-    const k=edKeyAtFrame(l, Math.max(0, f)), code=String(k.code||""); k.code=(code&&!/\n$/.test(code)?code+"\n":code)+sndLine(now, id, l)+"\n";
-    edShaped(now); sndInfo(id); if(!quiet){ trailLanes(); histMark(); }
+    const k=edKeyAtFrame(l, Math.max(0, f)), code=String(k.code||""); edSoundCode(now, l, k, (code&&!/\n$/.test(code)?code+"\n":code)+sndLine(now, id, l)+"\n");
+    edShaped(now); edSoundTold(); sndInfo(id); if(!quiet){ trailLanes(); histMark(); }
   }
   function edSoundRemove(layerId, kfId, id, quiet){
-    const now=trailNow(), l=now&&now.move&&edLayerOf(now, layerId), k=l&&l.keyframes.find(q=>q.id===kfId); if(!k) return false; edTouch(now);
+    trailCodeFlush(); const now=trailNow(), l=now&&now.move&&edLayerOf(now, layerId), k=l&&l.keyframes.find(q=>q.id===kfId); if(!k) return false; edTouch(now);
     const lines=String(k.code||"").split("\n"), i=lines.findIndex(t=>t.indexOf(sndLang(l).word)>=0&&(t.indexOf("\""+id+"\"")>=0||t.indexOf("'"+id+"'")>=0)); if(i<0) return false; lines.splice(i, 1);
-    k.code=lines.join("\n"); const j=l.keyframes.indexOf(k); if(!k.code.trim()&&j>0){ l.keyframes[j-1].length+=k.length; l.keyframes.splice(j, 1); }
-    edShaped(now); if(!quiet){ trailLanes(); histMark(); } return true;
+    const code=lines.join("\n"), j=l.keyframes.indexOf(k); if(!code.trim()&&j>0){ l.keyframes[j-1].length+=k.length; l.keyframes.splice(j, 1); } else edSoundCode(now, l, k, code);
+    edShaped(now); edSoundTold(); if(!quiet){ trailLanes(); histMark(); } return true;
   }
   function edSoundMove(c, f){ if(c.fixed||f===c.start) return; if(edSoundRemove(c.layer.id, c.key.id, c.id, true)) edSoundAdd(c.id, f, true, c.layer.id); trailLanes(); histMark(); }
   // a script layer's sounds: a row under it, muted and locked on this page only (the file has no such row: its sounds are its code's)
@@ -1293,7 +1299,7 @@
   // where there is no console, an error is said in a dialog)
   function toast(text, kind){
     text=String(text||"").trim(); if(!text) return; const bad=kind==="err"||kind==="error";
-    const o=$("app-log"); if(o){ const d=document.createElement("div"); d.className="ln"+(bad?" err":kind==="ok"?" ok":""); d.innerHTML="<span class='at'></span><span class='tx'></span>";
+    const o=$("app-log"); if(o){ const d=document.createElement("div"); d.className="ln"+(bad?" err":kind==="ok"||kind==="warn"?" "+kind:""); d.innerHTML="<span class='at'></span><span class='tx'></span>";
       d.querySelector(".at").textContent=new Date().toTimeString().slice(0, 8); d.querySelector(".tx").textContent=text; o.appendChild(d); while(o.children.length>200) o.firstChild.remove(); o.scrollTop=o.scrollHeight; }
     if(!bad) return;
     if($("screen-trail")&&$("screen-trail").classList.contains("active")) dkReveal("console"); else appAsk("Error", text, [{ label:"OK", primary:true }]);
@@ -2003,6 +2009,11 @@
     if(r.error){ trailFail("error: "+r.error); return; } trailStatus("");
     LIVE.owed=!!r.need; LIVE.match=!!r.match; liveOwed(); if(!r.need) liveUpdated();
   };
+  // what of the project the match plays without, and what is wrong with what it was given: only the lines not said yet come
+  window.onTrailLeft=function(t){
+    let r={}; try{ r=JSON.parse(t); }catch(x){} if(!TRAIL.liveOn) return; if(r.missing!=null) LIVE.missing=r.missing;
+    warnSaid(r.left, "Live plays the project without these changes:"); warnSaid(r.warnings);
+  };
   // a change the game has to start over for: said on the game, with the button that does it (a new match where that is enough, the
   // project as it is by now either way, saved or not)
   function liveOwed(){ $("live-owed").hidden=!(LIVE.owed&&TRAIL.liveOn&&TRAIL.liveState==="ready"); }
@@ -2010,7 +2021,7 @@
   // the game has the new values: a ring runs out across the game and a capsule says so
   function liveUpdated(){
     const st=document.querySelector(".tv-stage"); if(!st) return; st.querySelectorAll(".live-pulse,.live-chip").forEach(x=>x.remove());
-    const chip=document.createElement("div"); chip.className="live-chip"; chip.textContent="Updated"; st.appendChild(chip);
+    const chip=document.createElement("div"); chip.className="live-chip"; chip.textContent=LIVE.missing?"Partly Updated":"Updated"; st.appendChild(chip);
     if(MOTION_OK()){ const ring=document.createElement("div"); ring.className="live-pulse"; st.appendChild(ring); ring.addEventListener("animationend", ()=>ring.remove()); }
     chip.addEventListener("animationend", e=>{ if(e.animationName==="chip-out") chip.remove(); });
   }
@@ -2065,7 +2076,7 @@
   // (a key goes to the game's own keyboard as it is pressed and let go, so the game's controls and the player's bindings
   // in it decide what it does; a controller is read here, as the same controls)
   const LIVE={ keys:{}, map:null, own:false, pad:0, sent:0, on:false, away:false };
-  const LIVE_KEYS=[["keyboard", ["Game Controls"], ""], ["move", [], "stick, d-pad"], ["attack", [], "A"], ["special", [], "B"], ["jump", [], "X, Y"], ["shield", [], "triggers"], ["grab", [], "RB"], ["strong", [], "LB"]];
+  const LIVE_KEYS=[["keyboard", ["Game Controls"], ""], ["move", [], "stick, d-pad"], ["attack", [], "A"], ["special", [], "B"], ["jump", [], "X, Y"], ["shield", [], "triggers"], ["grab", [], "LB, RB"]];
   function liveUp(){ return !!TRAIL.liveOn&&TRAIL.liveState==="ready"&&!LIVE.away&&$("screen-trail").classList.contains("active")&&!document.querySelector(".overlay.show, #ctx, #ask, #cmdk"); }
   function liveTyping(){ const a=document.activeElement; return !!a&&(a.tagName==="TEXTAREA"||a.isContentEditable||(a.tagName==="INPUT"&&!/^(checkbox|radio|button|submit|range|color|file)$/.test(a.type))); }
   function liveKey(code, down){ const k=LIVE.keys[code]; if(!k) return; ipcSend("@@trail:live-key:"+(down?1:0)+":"+k.k+":"+k.l); }
@@ -2154,6 +2165,8 @@
     const head=document.createElement("span"); head.className="ds"; head.textContent="DESYNC!"; out.appendChild(head); out.appendChild(document.createTextNode(" May not be rollback safe."));
     const dbg=document.createElement("div"); dbg.className="dbg"; dbg.textContent=r.error?r.error:n+" rolled back · "+r.differs.map(d=>(d.who?"P"+d.who+" ":"")+d.now+(d.was?", was "+d.was:"")).join(" · "); out.appendChild(dbg);
   }
+  // (the animation the loop plays: the one that was open as Live started, whichever is open now)
+  function liveLoops(){ return TRAIL.liveKind!=="character"||TRAIL.liveHandOnly||TRAIL.liveClip||TRAIL.liveRec?"":String(TRAIL.liveMove||"").split("::").pop(); }
   function liveStrip(){
     liveConSync();
     const s=$("trail-live-strip"); if(!s) return; s.parentNode.classList.toggle("live", !!TRAIL.liveOn); s.parentNode.classList.toggle("under", !!TRAIL.liveOn&&GAMEVIEW.mac); if(!TRAIL.liveOn){ trayNear(); return; }
@@ -2161,7 +2174,7 @@
     if(document.activeElement!==$("live-volume")||+$("live-volume").value!==o.volume) $("live-volume").value=o.volume; $("live-mute").innerHTML=TRAIL_ICONS[o.volume?"sound":"soundoff"]; $("live-mute").title=o.volume?"Mute":"Unmute"; $("live-mute").classList.toggle("on", !o.volume);
     const b=$("live-rec"), on=TRAIL.liveRec||0, clip=TRAIL.liveClip; b.classList.toggle("rec", on>0); b.classList.toggle("wait", on===1); b.title=on?"Stop Recording":"Record Clip";
     b.innerHTML=on?'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/></svg>':'<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5.5" fill="#c0392b" stroke="none"/></svg>';
-    $("live-loop").title=clip||on?"Loop Clip":"Loop"; $("live-clip").hidden=!clip; if(clip) $("live-clip-len").textContent=clip.seconds.toFixed(1)+" s";
+    $("live-loop").title=clip||on?"Loop Clip":"Loop"; { const m=$("live-move"); m.textContent=liveLoops(); m.hidden=!m.textContent; } $("live-clip").hidden=!clip; if(clip) $("live-clip-len").textContent=clip.seconds.toFixed(1)+" s";
     liveTestDraw(); trayNear();
   }
   // the stage's trays (its corners of buttons, the strip in Live) grow solid as the mouse nears them; a strip

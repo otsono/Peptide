@@ -713,6 +713,7 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
         let audio = lib.join("audio");
         std::fs::create_dir_all(&audio)?;
         if let Err(e) = crate::sound_extractor::convert_to_ogg(&t.sound, &audio.join(format!("{id}.ogg"))) {
+            crate::shared_packages::note_stage_missing(id);
             log::warn!("the stage's track '{id}' does not convert: {e}");
             continue;
         }
@@ -916,7 +917,7 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
     }
     let gone = crate::sound_extractor::ensure_project_sounds(lib.parent().unwrap_or(&lib), &asked.into_iter().collect::<Vec<_>>(), id);
     if !gone.is_empty() { log::warn!("sounds the stage's objects ask for that no package carries: {}", gone.join(", ")) }
-    crate::content_audit::audit_and_log(&lib, id);
+    gone.iter().for_each(|g| crate::shared_packages::note_stage_missing(g));
 
     // WHICH SSF2 OBJECT EACH EMITTED ELEMENT CAME FROM. Written beside the project rather than
     // inside the library, so it ships with nothing. Without it the only way to pair the two sides

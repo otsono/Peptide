@@ -91,7 +91,66 @@ fn a_file_put_in_the_library_by_hand_can_be_given_its_meta() {
     assert_eq!((meta["id"].as_str(), meta["export"].as_bool()), (Some("hop"), Some(true)));
     assert!(meta["guid"].as_str().is_some_and(|g| g != "g1"));
     assert!(library_op(&project, &json!({ "op": "meta", "path": "library/audio/hop.wav" })).is_err());
+    // one whose .meta gives it no id and keeps it out of the package is set right, and keeps its guid
+    std::fs::write(dir.join("library/audio/hop.wav.meta"), r#"{"id":"","guid":"g2","export":false,"tags":["mine"]}"#).unwrap();
+    let fix = crate::project_check::check(&project).into_iter().find(|p| p.file == "library/audio/hop.wav").unwrap().fix.unwrap();
+    library_op(&project, &fix).unwrap();
+    let meta: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("library/audio/hop.wav.meta")).unwrap()).unwrap();
+    assert_eq!(meta, json!({ "id": "hop", "guid": "g2", "export": true, "tags": ["mine"] }));
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_first_sound_or_script_of_its_kind_can_be_used_and_what_stays_out_is_said() {
+    let (root, project) = scratch_project("first");
+    let _ = std::fs::remove_dir_all(root.join("library/audio"));
+    let from = root.join("from");
+    std::fs::create_dir_all(from.join("frames")).unwrap();
+    for f in ["jump.wav", "chime.ogg", "song.flac"] { std::fs::write(from.join(f), b"x").unwrap(); }
+    let import = |names: &[&str]| library_op(&project, &json!({ "op": "import", "into": "library", "files": names.iter().map(|n| from.join(n).display().to_string()).collect::<Vec<_>>() }));
+    let meta = |rel: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(root.join(format!("{rel}.meta"))).unwrap()).unwrap() };
+    // no sound to go by: it still has an id and is exported
+    assert_eq!(import(&["jump.wav"]).unwrap(), "brought in 1 file");
+    assert_eq!((meta("library/audio/jump.wav")["id"].as_str(), meta("library/audio/jump.wav")["export"].as_bool()), (Some("jump"), Some(true)));
+    // sounds are one kind: an .ogg is written as the .wav beside it is
+    let mut near = meta("library/audio/jump.wav");
+    near["tags"] = json!(["loud"]);
+    near["export"] = json!(false);
+    std::fs::write(root.join("library/audio/jump.wav.meta"), near.to_string()).unwrap();
+    assert_eq!(import(&["chime.ogg", "frames", "song.flac"]).unwrap(), "brought in 1 file; not brought in: frames (a folder), song.flac (not a kind of file a project uses)");
+    let chime = meta("library/audio/chime.ogg");
+    assert_eq!((chime["id"].as_str(), chime["export"].as_bool(), &chime["tags"]), (Some("chime"), Some(true), &json!(["loud"])));
+    assert!(import(&["song.flac"]).unwrap_err().contains("song.flac") && !root.join("library/song.flac").exists());
+    // (nor is there a script to go by)
+    library_op(&project, &json!({ "op": "new", "path": "library/scripts/Script.hx" })).unwrap();
+    assert_eq!((meta("library/scripts/Script.hx")["id"].as_str(), meta("library/scripts/Script.hx")["export"].as_bool()), (Some("Script"), Some(true)));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// a file is used where a frame's code or a script asks for it by its id, and a folder where any file in it is
+#[test]
+fn what_uses_a_sound_or_a_folder_is_counted() {
+    let (root, project) = scratch_project("used");
+    let put = |rel: &str, text: &str| { let p = root.join(rel); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, text).unwrap(); };
+    for (file, id, guid) in [("audio/hit.wav", "hit", "g-hit"), ("audio/hop.wav", "hop", "g-hop"), ("sprites/spark/a.png", "", "g-a"), ("sprites/spark/b.png", "", "g-b")] {
+        put(&format!("library/{file}"), "x");
+        put(&format!("library/{file}.meta"), &json!({ "id": id, "guid": guid }).to_string());
+    }
+    put("library/entities/fx.entity", &json!({ "id": "fx", "guid": "g-fx", "animations": [], "layers": [], "symbols": [{ "$id": "s", "type": "IMAGE", "imageAsset": "g-a" }, { "$id": "t", "type": "IMAGE", "imageAsset": "g-b" }],
+        "keyframes": [{ "$id": "k", "code": "AudioClip.play(self.getResource().getContent(\"hit\"));\nself.playSound('hit');" }] }).to_string());
+    put("library/scripts/Own.hx", "AudioClip.play(self.getResource().getContent('hit'));");
+    let used = |rel: &str| file_references(&project, rel).unwrap();
+    assert_eq!((used("library/audio/hit.wav"), used("library/audio/hop.wav")), (3, 0));
+    assert_eq!((used("library/sprites/spark/a.png"), used("library/sprites/spark"), used("library/audio")), (1, 2, 3));
+    // (what the page reads every script from: the files, and the ones on frames with where they are)
+    put("library/entities/fx.entity", &json!({ "id": "fx", "animations": [{ "name": "pop", "layers": ["l", "m"] }], "symbols": [],
+        "layers": [{ "$id": "l", "type": "FRAME_SCRIPT", "keyframes": ["j", "k"] }, { "$id": "m", "type": "FRAME_SCRIPT", "language": "as3", "keyframes": ["k"] }],
+        "keyframes": [{ "$id": "j", "length": 4, "code": "" }, { "$id": "k", "length": 1, "code": "a();" }] }).to_string());
+    let all: Value = serde_json::from_str(&scripts_json(&project).unwrap()).unwrap();
+    let scripts = all["scripts"].as_array().unwrap();
+    assert!(scripts.iter().any(|s| s["file"] == "library/scripts/Own.hx" && s["at"].is_null()));
+    assert_eq!(scripts.iter().filter(|s| s["file"] == "library/entities/fx.entity").collect::<Vec<_>>(), [&json!({ "file": "library/entities/fx.entity", "at": "pop, frame 5", "code": "a();" })]);
+    std::fs::remove_dir_all(&root).ok();
 }
 
 #[test]
@@ -595,6 +654,68 @@ fn a_new_line_segment_is_written_as_a_structure_with_its_points() {
     assert_eq!(after["layers"][0]["pluginMetadata"]["com.fraymakers.FraymakersMetadata"]["lineSegmentType"], "LINE_SEGMENT_STRUCTURE");
     assert_eq!(after["symbols"][0]["points"], json!([-60.0, -40.0, 60.0, -41.0]));
     assert_eq!(after["symbols"][0]["pluginMetadata"]["com.fraymakers.FraymakersMetadata"]["structureType"], "FLOOR");
+}
+
+#[test]
+fn what_a_shape_adds_keeps_its_own_tween_code_kind_and_number() {
+    const FM: &str = "com.fraymakers.FraymakersMetadata";
+    let step = |n: u64| json!({ (ssf2_converter::image_map::META): { "tweenStep": n } });
+    let layer = |id: &str, ty: &str, key: &str, meta: Value| json!({ "$id": id, "hidden": false, "keyframes": [key], "locked": false, "name": id, "pluginMetadata": meta, "type": ty });
+    let entity = json!({
+        "animations": [{ "$id": "a1", "layers": ["code", "said", "pics", "light", "in0", "in1", "hit0"], "name": "main", "pluginMetadata": {} }],
+        "keyframes": [
+            { "$id": "kc", "code": "a();\n", "length": 6, "pluginMetadata": {}, "type": "FRAME_SCRIPT" },
+            { "$id": "kn", "length": 6, "name": "was", "pluginMetadata": {}, "type": "LABEL" },
+            { "$id": "kp", "length": 6, "pluginMetadata": step(3), "symbol": null, "tweenType": "EASE_IN_QUAD", "tweened": true, "type": "IMAGE" },
+            { "$id": "kl", "length": 6, "pluginMetadata": {}, "symbol": null, "tweenType": "LINEAR", "tweened": false, "type": "POINT" },
+            { "$id": "k0", "length": 6, "pluginMetadata": {}, "symbol": null, "tweenType": "LINEAR", "tweened": false, "type": "POINT" },
+            { "$id": "k1", "length": 6, "pluginMetadata": {}, "symbol": null, "tweenType": "LINEAR", "tweened": false, "type": "POINT" },
+            { "$id": "kh", "length": 6, "pluginMetadata": {}, "symbol": null, "tweenType": "LINEAR", "tweened": false, "type": "COLLISION_BOX" }
+        ],
+        "layers": [
+            layer("code", "FRAME_SCRIPT", "kc", json!({})), layer("said", "LABEL", "kn", json!({})), layer("pics", "IMAGE", "kp", json!({})),
+            layer("light", "POINT", "kl", json!({ FM: { "index": 0, "pointType": "SHADOW_LIGHT_POINT", "shadowFadeEndRadius": 9.0, "shadowFadeStartRadius": 8.0, "shadowLayerIds": [] } })),
+            layer("in0", "POINT", "k0", json!({ FM: { "index": 0, "pointType": "ENTRANCE_POINT" } })),
+            layer("in1", "POINT", "k1", json!({ FM: { "index": 1, "pointType": "ENTRANCE_POINT" } })),
+            layer("hit0", "COLLISION_BOX", "kh", json!({ FM: { "collisionBoxType": "HIT_BOX", "index": 0 } }))
+        ],
+        "symbols": [], "version": 14
+    });
+    let mut text = serde_json::to_string_pretty(&entity).unwrap();
+    let one = |id: &str, ty: &str, kind: Value, index: Value| json!({ "id": id, "name": id, "type": ty, "kind": kind, "index": index, "keyframes": [{ "id": format!("k-{id}"), "length": 6, "symbol": null }] });
+    let kept = |id: &str, ty: &str, key: &str| json!({ "id": id, "name": id, "type": ty, "keyframes": [{ "id": key, "length": 6, "symbol": null }] });
+    sync_shape(&mut text, &json!({ "animation": "main", "layers": [
+        { "id": "code", "type": "FRAME_SCRIPT", "keyframes": [{ "id": "kc", "length": 6, "symbol": null, "code": "a();\nb(\"x\");\n" }] },
+        { "id": "said", "type": "LABEL", "keyframes": [{ "id": "kn", "length": 6, "symbol": null, "name": "now" }] },
+        { "id": "pics", "type": "IMAGE", "keyframes": [
+            { "id": "kp", "length": 2, "symbol": null },
+            { "id": "eased", "length": 2, "symbol": null, "tweened": true, "tweenType": "EASE_OUT_CUBIC", "pluginMetadata": step(2) },
+            { "id": "plain", "length": 2, "symbol": null, "tweened": false }] },
+        kept("light", "POINT", "kl"), kept("in0", "POINT", "k0"), kept("in1", "POINT", "k1"),
+        one("in2", "POINT", json!("ENTRANCE_POINT"), Value::Null),
+        // (one that asks for a number another has gets a free one)
+        one("in3", "POINT", json!("ENTRANCE_POINT"), json!(1)),
+        one("back", "POINT", json!("RESPAWN_POINT"), Value::Null),
+        one("hold", "POINT", json!("GRAB_HOLD_POINT"), Value::Null),
+        one("bare", "POINT", Value::Null, Value::Null),
+        kept("hit0", "COLLISION_BOX", "kh"),
+        // (a number the page gave one is its own, wherever it is in the order: stats are kept by it)
+        one("hit2", "COLLISION_BOX", json!("HIT_BOX"), json!(2)), one("hitnew", "COLLISION_BOX", json!("HIT_BOX"), Value::Null), one("hit1", "COLLISION_BOX", json!("HIT_BOX"), json!(1))
+    ] })).unwrap();
+    let after: Value = serde_json::from_str(&text).unwrap();
+    let by = |list: &str, id: &str| after[list].as_array().unwrap().iter().find(|v| v["$id"] == id).cloned().unwrap();
+    assert_eq!((by("keyframes", "kc")["code"].as_str(), by("keyframes", "kn")["name"].as_str()), (Some("a();\nb(\"x\");\n"), Some("now")));
+    let tween = |id: &str| { let k = by("keyframes", id); (k["tweenType"].as_str().unwrap().to_string(), k["tweened"].as_bool().unwrap(), k["pluginMetadata"].clone()) };
+    assert_eq!(tween("kp"), ("EASE_IN_QUAD".into(), true, step(3)));
+    assert_eq!(tween("eased"), ("EASE_OUT_CUBIC".into(), true, step(2)));
+    assert_eq!(tween("plain"), ("LINEAR".into(), false, json!({})));
+    let says = |id: &str| by("layers", id)["pluginMetadata"][FM].clone();
+    assert_eq!(says("in2"), json!({ "index": 2, "pointType": "ENTRANCE_POINT" }));
+    assert_eq!(says("in3"), json!({ "index": 3, "pointType": "ENTRANCE_POINT" }));
+    assert_eq!(says("back"), json!({ "index": 0, "pointType": "RESPAWN_POINT" }));
+    assert_eq!(says("hold"), json!({ "pointType": "GRAB_HOLD_POINT" }));
+    assert_eq!(by("layers", "bare")["pluginMetadata"], json!({}));
+    assert_eq!(["hit0", "hit1", "hit2", "hitnew"].map(|id| says(id)["index"].as_i64().unwrap()), [0, 1, 2, 3]);
 }
 
 const CONTROLLER: &str = r#"

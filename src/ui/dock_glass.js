@@ -346,7 +346,11 @@
   // before the call is run, and could end the string it is in)
   function jsArg(v){ return trailEsc(JSON.stringify(String(v==null?"":v))); }
   // what a save or an export came to, said
-  function trailSaid(how){ if(how.exportError) trailFail((how.saved?"saved, but the export failed: ":"the export failed: ")+how.exportError); else toast(how.exported||"Saved", "ok"); }
+  function trailSaid(how){ if(how.exportError) trailFail((how.saved?"saved, but the export failed: ":"the export failed: ")+how.exportError); else toast(how.exported||"Saved", "ok"); warnSaid(how.exportWarnings); }
+  // what went through with something left out or wrong is said a line each, with the console brought up for it
+  function warnSaid(lines, head){ if(!lines||!lines.length) return; if(head) toast(head, "warn"); lines.forEach(l=>toast(l, "warn")); if($("screen-trail").classList.contains("active")) dkReveal("console"); }
+  // whether the project read again has other files than when it was last read (`moved`: those whose text changed)
+  function liveStale(was, now, moved){ const had=was.imageStamps||{}, has=now.imageStamps||{}; return moved.length>0||JSON.stringify(was.files)!==JSON.stringify(now.files)||Object.keys(has).some(g=>had[g]!==undefined&&had[g]!==has[g]); }
   // (`from`: the project it was asked for, and whether what failed was a save or an export)
   window.onTrailViewError = function(msg, from){
     if(TRAIL.putWas){ const w=TRAIL.putWas; TRAIL.putWas=null; TRAIL.also=w.also; TRAIL.seq=w.seq; TRAIL.anim=w.anim; ED.anims=w.held; trailLibrary(); trailDraw(); peerSoon(); }
@@ -429,7 +433,7 @@
       const held=!keep&&(data.check||[]).some(p=>p.fix&&p.fix.op==="trail");
       if(!keep) TRAIL.issues=null; if(held||(data.check||[]).some(p=>p.level==="error")||TRAIL.issues) projectValidate(true); if(held) dkOpen("console");
       if(how.exportError) TRAIL.liveAfter=false; else if(how.exported&&TRAIL.liveAfter){ TRAIL.liveAfter=false; trailLive(true, true); }      // (an export: if a game session is running, it plays this animation from the new package)
-      if(how.saved&&!how.exported&&TRAIL.liveOn) liveDraft(true);      // (saved while Live: what the match could not take before the save goes in now)
+      if(keep&&TRAIL.liveOn&&(how.saved?!how.exported:liveStale(open, data, moved))) liveDraft(true);      // (saved while Live, or files changed on disk: what the match does not have of them yet goes in now)
       // (a save asked for while that one ran, or one something waits on with more changed since: again, before what waits goes on)
       if(answer&&!TRAIL.saving){ const again=TRAIL.saveAgain; TRAIL.saveAgain=null;
         if(again||(TRAIL.afterSave&&appDirty())) trailSaveAll(again==="quick"?"quick":again==="export");
@@ -442,7 +446,7 @@
   };
   window.onTrailNote = function(text){
     if($("screen-console").classList.contains("active")&&text){ add("system", text); return; }
-    trailStatus(text);
+    if(/; not brought in: /.test(text)) trailFail(text); else trailStatus(text);      // (an import that left something behind)
     if(TRAIL.liveOn&&TRAIL.liveState==="loading"&&text){
       const sub=$("trail-live-load-sub");
       if(sub) sub.textContent=text.charAt(0).toUpperCase()+text.slice(1);
