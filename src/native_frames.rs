@@ -81,7 +81,7 @@ pub fn method_body(text: &str, name: &str) -> Option<String> {
     Some(lines.iter().map(|l| if l.len() >= indent { &l[indent..] } else { l.trim_start() }).collect::<Vec<_>>().join("\n"))
 }
 
-fn rel_of(entity: &Path) -> Option<PathBuf> {
+pub(crate) fn rel_of(entity: &Path) -> Option<PathBuf> {
     let s = entity.to_string_lossy();
     let at = s.rfind("library/entities/").or_else(|| s.rfind("library\\entities\\"))?;
     Some(PathBuf::from(s[at..].replace('\\', "/")))
@@ -407,6 +407,31 @@ pub fn label_code(text: &str, class: &str, labels: &BTreeMap<u32, String>, like:
     Ok((as3c::Source { path: format!("{class}.label.as"), text: restated(text, class, &methods, (frames != had).then_some(&frames))? }, same))
 }
 
+/// a clip's class with a stop on its first frame, where no frame of it has code
+pub fn stopped(text: &str, class: &str) -> Result<as3c::Source> {
+    Ok(as3c::Source { path: format!("{class}.stop.as"), text: restated(text, class, &[("frame1".into(), "stop();".into())], Some(&BTreeMap::from([(0, "frame1".into())])))? })
+}
+
+/// a clip's class with the code of frames put after its own `had` (`clip_write::add_range`): `frames` of the new animation
+/// from frame `from` on, one before them that goes back to the clip's first frame (a clip of one frame stays there), and
+/// one after them that goes back to the new ones' first. and the method each of them runs
+pub fn range_code(dir: &Path, entity: &str, anim: (&str, &str), (had, from, frames, step): (u32, u32, u32, u32), text: &str, class: &str) -> Result<(as3c::Source, BTreeMap<u32, String>)> {
+    let shown = Shown { entity: entity.into(), anim: anim.0.into(), id: anim.1.into(), class: class.into(), frames: (from + 1..=from + frames).collect(), step };
+    let mut code: BTreeMap<u32, String> = frame_code(dir, &[shown])?.0.remove(class).unwrap_or_default().code.into_iter().map(|(f, c)| (f - 1, c.concat())).filter(|(_, c)| !c.trim().is_empty()).collect();
+    if ssf2_converter::as3_source::UNREAD.iter().any(|m| code.values().any(|c| c.contains(m))) { return Err(anyhow!("part of its code did not read")) }
+    code.insert(had, if had == 1 { "stop();".into() } else { "gotoAndPlay(1);".into() });
+    code.insert(from + frames, format!("gotoAndPlay(\"{}\");", anim.0));
+    let mut made = BTreeMap::new();
+    let methods: Vec<(String, String)> = code.into_iter().map(|(f, c)| {
+        let mut m = format!("frame{}", f + 1);
+        while text.contains(&format!("function {m}(")) { m.push('_'); }
+        made.insert(f, m.clone());
+        (m, c)
+    }).collect();
+    let all: BTreeMap<u32, String> = frame_list(text).into_iter().chain(made.clone()).collect();
+    Ok((as3c::Source { path: format!("{class}.range.as"), text: restated(text, class, &methods, Some(&all))? }, made))
+}
+
 /// a class whose constructor lists `frames` beside its own, where it leaves any out
 pub fn listing(text: &str, class: &str, frames: &BTreeMap<u32, String>) -> Result<Option<as3c::Source>> {
     let had = frame_list(text);
@@ -535,8 +560,9 @@ fn restated(text: &str, name: &str, methods: &[(String, String)], frames: Option
     }
     let short = name.rsplit('.').next().unwrap_or(name);
     if let Some(frames) = frames {
-        let (start, end, _) = method_span(text, short).ok_or_else(|| anyhow!("{name}: its source has no constructor"))?;
-        let ctor = &text[start..end];
+        // (one the source leaves out only calls its parent's)
+        let bare = format!("\t\tpublic function {short}() {{\n\t\t\tsuper();\n\t\t}}\n");
+        let ctor = method_span(text, short).map_or(bare.as_str(), |(start, end, _)| &text[start..end]);
         let list = frames.iter().map(|(i, m)| format!("{i}, {m}")).collect::<Vec<_>>().join(", ");
         let ctor = match (ctor.find("addFrameScript("), frames.is_empty()) {
             (Some(a), _) => {

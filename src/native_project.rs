@@ -405,6 +405,7 @@ pub const PACKAGE_FPS: u32 = 30;
 
 /// where a project native to SSF2 keeps its import's boxes (`box_map::Kept`), within `source/`
 const BOXES: &str = "boxes.json";
+const TIMELINES: &str = "timelines.json";
 
 /// the project's entity files, by their path within it
 fn entities_of(dir: &Path) -> Result<Vec<(String, Value)>> {
@@ -1502,7 +1503,7 @@ fn import_into(mut opts: ConvertOptions, replace: bool, whole: bool) -> Result<C
     let done = (|| -> Result<ConversionSummary> {
         // (what the package declares is written out as the conversion reads it)
         let declared = staging.join(".declared");
-        let (mut summary, shown, labels) = {
+        let (mut summary, shown, labels, timelines) = {
             let _one = CONVERTING.lock().unwrap_or_else(|e| e.into_inner());
             let _keep = ssf2_converter::declared::record_into(&declared);
             let _kept = ssf2_converter::kept::keep();
@@ -1513,7 +1514,7 @@ fn import_into(mut opts: ConvertOptions, replace: bool, whole: bool) -> Result<C
             let _pictures = ssf2_converter::image_extractor::record_pictures();
             let _shapes = ssf2_converter::image_extractor::record_shapes();
             let s = { let _part = ssf2_converter::progress::part(0.0, 0.8); run_conversion(opts)? };
-            (s, (ssf2_converter::frame_map::take(), (ssf2_converter::box_map::take(), ssf2_converter::palette_gen::take_portrait_slots(), ssf2_converter::image_extractor::take_pictures(), ssf2_converter::image_map::take()), ssf2_converter::image_extractor::take_shapes(), ssf2_converter::declared::links()), ssf2_converter::kept::order())
+            (s, (ssf2_converter::frame_map::take(), (ssf2_converter::box_map::take(), ssf2_converter::palette_gen::take_portrait_slots(), ssf2_converter::image_extractor::take_pictures(), ssf2_converter::image_map::take()), ssf2_converter::image_extractor::take_shapes(), ssf2_converter::declared::links()), ssf2_converter::kept::order(), ssf2_converter::kept::timelines())
         };
         let (shown, (reads, portrait, pictures, (image_reads, painters)), shapes, links) = shown;
         let made = project_folder(&summary);
@@ -1689,6 +1690,10 @@ fn import_into(mut opts: ConvertOptions, replace: bool, whole: bool) -> Result<C
         let entities = entities_of(&made)?;
         // (and which entities and animations there were, so one renamed is still found and a new one told)
         std::fs::write(kept.join(ENTITIES), serde_json::to_string(&entities.iter().map(|(p, e)| (p.clone(), json!({ "guid": e["guid"], "animations": animation_names(e) }))).collect::<std::collections::BTreeMap<_, _>>())?)?;
+        // (and the clip each was made from, for a new animation to go on)
+        let clips: std::collections::BTreeMap<String, Value> = timelines.iter().filter_map(|(f, clip, fighter)| Some((crate::native_frames::rel_of(f)?.to_string_lossy().into_owned(), json!({ "clip": clip, "fighter": fighter }))))
+            .filter(|(p, _)| made.join(p).is_file()).collect();
+        std::fs::write(kept.join(TIMELINES), serde_json::to_string(&clips)?)?;
         // (and their labels, points and other code, and the scripts the package is not made of)
         crate::native_marks::keep(&made, &entities, &shown)?;
         std::fs::write(kept.join(SCRIPTS), serde_json::to_string(&not_compiled(&made).iter().map(|s| &s.1).collect::<Vec<_>>())?)?;
@@ -2147,6 +2152,63 @@ pub fn imported_ensure(project_dir: &Path) -> Result<()> {
     done.context("reading the project's package again")
 }
 
+/// the clip of the package each entity was made from, by where the entity is now, and whether it is a fighter's. a
+/// project imported before these were kept is imported again to one side for them, once
+pub fn timelines_of(project_dir: &Path) -> Result<std::collections::BTreeMap<String, (u16, bool)>> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let at = project_dir.join("source").join(TIMELINES);
+    let read = |f: &Path| std::fs::read_to_string(f).ok().and_then(|t| serde_json::from_str::<std::collections::BTreeMap<String, Value>>(&t).ok());
+    let was = match read(&at) {
+        Some(had) => had,
+        None => {
+            let staging = aside(&std::env::temp_dir(), "peptide-clips");
+            let done = (|| -> Result<_> {
+                let made = import_again(project_dir, &staging)?;
+                let fresh = read(&made.join("source").join(TIMELINES)).ok_or_else(|| anyhow!("the package's clips did not read"))?;
+                // (by where each is, or else by its guid)
+                let (mine, theirs) = (entities_of(project_dir)?, entities_imported(&made));
+                let imported = entities_imported(project_dir);
+                let found = |p: &String| -> Option<String> {
+                    if imported.contains_key(p) || crate::places::at(project_dir, p).is_file() { return Some(p.clone()) }
+                    let guid = theirs.get(p)?["guid"].as_str()?;
+                    mine.iter().find(|(_, e)| e["guid"] == guid).map(|(p, _)| p.clone())
+                };
+                Ok(fresh.into_iter().filter_map(|(p, c)| Some((found(&p)?, c))).collect::<std::collections::BTreeMap<_, _>>())
+            })();
+            let _ = std::fs::remove_dir_all(&staging);
+            let had = done.context("reading the project's package again")?;
+            crate::platform::write_atomic(&at, serde_json::to_string(&had)?.as_bytes())?;
+            had
+        }
+    };
+    let mut moved = moved_entities(project_dir);
+    Ok(was.into_iter().filter_map(|(p, c)| Some((moved.remove(&p).unwrap_or(p), (u16::try_from(c["clip"].as_u64()?).ok()?, c["fighter"] == true)))).collect())
+}
+
+/// the entities a new animation can go in, where that is known without reading the package again
+pub fn takes_animations(project_dir: &Path) -> Option<Vec<String>> {
+    project_dir.join("source").join(TIMELINES).is_file().then(|| timelines_of(project_dir).ok()).flatten().map(|t| t.into_keys().collect())
+}
+
+/// the animations of an entity that the import did not make, by `$id`
+fn new_animations(path: &str, entity: &Value, imported: &std::collections::BTreeMap<String, Value>, moved: &std::collections::HashMap<String, String>, record: &crate::native_split::Record) -> Vec<String> {
+    let all = entity["animations"].as_array().into_iter().flatten();
+    let id = |a: &Value| a["$id"].as_str().map(str::to_string);
+    if !imported.is_empty() {
+        let Some(was) = imported.get(moved.iter().find(|(_, now)| *now == path).map_or(path, |(was, _)| was.as_str())) else { return vec![] };
+        return all.filter_map(id).filter(|i| was["animations"].get(i).is_none()).collect()
+    }
+    // (one imported before they were listed: by its layers, none of which the import read)
+    let known: std::collections::HashSet<&str> = record.boxes.iter().map(|k| (&k.entity, &k.read.layer)).chain(record.images.layers.iter().map(|k| (&k.entity, &k.read.layer))).filter(|(e, _)| *e == path).map(|(_, l)| l.as_str()).collect();
+    if known.is_empty() { return vec![] }
+    let drawn: std::collections::HashSet<&str> = entity["layers"].as_array().into_iter().flatten().filter(|l| ["IMAGE", "COLLISION_BOX", "POINT"].iter().any(|t| l["type"] == *t)).filter_map(|l| l["$id"].as_str()).collect();
+    all.filter(|a| {
+        let on: Vec<&str> = a["layers"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|l| drawn.contains(l)).collect();
+        !on.is_empty() && on.iter().all(|l| !known.contains(l))
+    }).filter_map(id).collect()
+}
+
 /// a project native to SSF2 kept the way an earlier Peptide laid it out (its classes as
 /// `scripts/Source/*.hx`, what it declares as `library/stats/*.json`, the scripts its manifest
 /// names missing), moved to this one: its package is imported afresh to one side for where each
@@ -2343,22 +2405,40 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
     let mut record = crate::native_split::Record { boxes: kept_boxes, images: kept_images, shown: frame_scripts(dir) };
     let root = crate::native_split::Root::of(&tag["labels"], |e| moved.get(e).cloned().unwrap_or_else(|| e.to_string()));
     let (apart, fit) = crate::native_split::fit(dir, &swf, &mut record, &entities, root.as_ref(), &painters)?;
-    let new_pictures: std::collections::BTreeMap<String, PathBuf> = ssf2_converter::image_map::pictures_edited_in(&record.images, &entities).into_iter()
+    // (which animations are new, and the clip each one's entity was made from)
+    let imported = entities_imported(dir);
+    let mut timelines: Vec<crate::native_label::Timeline> = root.iter().filter_map(|r| {
+        let (_, e) = entities.iter().find(|(p, _)| *p == r.entity)?;
+        let known: std::collections::HashSet<&String> = r.timeline.1.values().collect();
+        Some(crate::native_label::Timeline { entity: r.entity.clone(), clip: Ok(r.timeline.0), fighter: true, new: e["animations"].as_array().into_iter().flatten().filter_map(|a| a["$id"].as_str().map(str::to_string)).filter(|i| !known.contains(i)).collect() })
+    }).collect();
+    let others: Vec<(&String, Vec<String>)> = entities.iter().filter(|(p, _)| root.as_ref().is_none_or(|r| r.entity != *p)).map(|(p, e)| (p, new_animations(p, e, &imported, &moved, &record))).filter(|(_, n)| !n.is_empty()).collect();
+    let mut again = ensured.is_err();
+    if !others.is_empty() {
+        let clips = timelines_of(dir).map_err(|e| format!("{e:#}"));
+        again |= clips.is_err();
+        timelines.extend(others.into_iter().map(|(p, new)| {
+            let at = clips.as_ref().map_err(|e| e.clone()).and_then(|c| c.get(p).ok_or_else(|| "the package has no clip of this entity's".to_string()));
+            crate::native_label::Timeline { entity: p.clone(), clip: at.clone().map(|c| c.0), fighter: at.is_ok_and(|c| c.1), new }
+        }));
+    }
+    // (a picture only one that can't go in shows is not put in for it)
+    let nowhere = crate::native_label::Added { refused: timelines.iter().filter(|t| t.clip.is_err()).flat_map(|t| t.new.iter().map(|n| (t.entity.clone(), n.clone()))).collect(), ..Default::default() };
+    let new_pictures: std::collections::BTreeMap<String, PathBuf> = ssf2_converter::image_map::pictures_edited_in(&record.images, &nowhere.planned(&entities)).into_iter()
         .filter(|g| !painters.contains_key(g)).filter_map(|g| Some((g.clone(), dir.join(by_guid.get(&g)?)))).collect();
     let (swf, mut media, sound_classes, shapes) = media_into(dir, swf, &new_pictures).context("putting the pictures and sounds in the package")?;
-    let again = ensured.is_err();
     if let Err(e) = ensured { media.not_written.push(format!("label and point edits are not in the package: {e:#}")); }
     media.changed.extend(fit.written);
     media.changed.extend(apart.written);
     media.not_written.extend(apart.not_written);
     media.not_written.extend(fit.not_written);
-    // (the fighter's new animations, each a label and an empty clip, which their layers then go on)
-    let added = crate::native_label::add(dir, swf, &record, root.as_ref(), &entities, &apart.classes)?;
+    // (the new animations, each a label with an empty clip or empty frames, which their layers then go on)
+    let mut lengths = fit.changes.clone();
+    let added = crate::native_label::add(dir, swf, &record, &timelines, &entities, &apart.classes, &mut lengths, &apart.changes)?;
     media.changed.extend(added.written.iter().cloned());
     media.not_written.extend(added.not_written.iter().cloned());
     // (an entity or animation added, taken out or renamed: its package has the ones it came with, and
     // takes a new name only for the fighter's own, which are its labels)
-    let imported = entities_imported(dir);
     for (path, was) in imported.iter().filter(|(path, _)| !view.contains_key(*path)) {
         let at = moved.get(path).unwrap_or(path);
         let Some((_, entity)) = entities.iter().find(|(p, _)| p == at) else { media.not_written.push(format!("{path}: taken out, but it stays in the package")); continue };
@@ -2371,7 +2451,7 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
                 _ => {}
             }
         }
-        let mut new: Vec<String> = names.into_iter().filter(|(id, _)| !(tag["labels"]["entity"] == path.as_str() && (added.made.contains(id.as_str()) || added.refused.contains(id.as_str())))).map(|(_, n)| n).collect();
+        let mut new: Vec<String> = names.into_iter().filter(|(id, _)| { let key = (at.clone(), id.to_string()); !added.made.contains(&key) && !added.refused.contains(&key) }).map(|(_, n)| n).collect();
         new.sort();
         media.not_written.extend(new.iter().map(|n| format!("{at} {n}: a new animation, which the package has no clip for")));
     }
@@ -2403,7 +2483,7 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
         let entities = added.planned(&entities);
         let plan = ssf2_converter::box_map::plan(&record.boxes, &entities, &added.fresh, &ssf2_converter::image_map::spots(&record.images))?;
         let pictures = ssf2_converter::image_map::plan(&record.images, &entities, &painters, &added.fresh)?;
-        let changes: Vec<ssf2_converter::box_map::Change> = apart.changes.iter().chain(&fit.changes).chain(&plan.changes).chain(&pictures.changes).cloned().collect();
+        let changes: Vec<ssf2_converter::box_map::Change> = apart.changes.iter().chain(&lengths).chain(&plan.changes).chain(&pictures.changes).cloned().collect();
         let changes = crate::native_split::once(changes, &entities);
         media.changed.extend(pictures.written);
         media.not_written.extend(pictures.not_written);
@@ -2447,19 +2527,21 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
     let mut taken = std::collections::HashSet::new();
     let copied = apart.classes.iter().map(|(name, of)| (name.clone(), of.clone())).collect::<Vec<_>>();
     let (frames_of_copies, frames): (Vec<_>, Vec<_>) = frames.into_iter().partition(|s| apart.classes.keys().any(|c| s.path == format!("{c}.frames.as")));
-    for (n, sources) in [sources, Vec::new(), frames, frames_of_copies].into_iter().enumerate() {
-        // (a class copied for a clip of its own, and the new labels' frames in the fighter's class, as the project's code leaves them)
-        let sources = if n == 1 && !(copied.is_empty() && added.code.1.is_empty()) {
+    for (n, sources) in [sources, Vec::new(), frames, frames_of_copies, Vec::new()].into_iter().enumerate() {
+        // (a class copied for a clip of its own, as the project's code leaves it, and at the end the new frames of the classes that got some)
+        let sources = if n == 4 && !added.code.is_empty() {
             let texts = crate::native_frames::class_texts(&swf)?;
-            let labels = texts.get(&added.code.0).map(|t| crate::native_frames::listing(t, &added.code.0, &added.code.1)).transpose()?.flatten();
-            copied.iter().filter_map(|(name, of)| Some(as3c::Source { path: format!("{name}.as"), text: crate::native_split::renamed(texts.get(of)?, of, name) })).chain(labels).collect()
+            added.code.iter().filter_map(|(class, new)| crate::native_frames::listing(texts.get(class)?, class, new).transpose()).collect::<Result<_>>()?
+        } else if n == 1 && !copied.is_empty() {
+            let texts = crate::native_frames::class_texts(&swf)?;
+            copied.iter().filter_map(|(name, of)| Some(as3c::Source { path: format!("{name}.as"), text: crate::native_split::renamed(texts.get(of)?, of, name) })).collect()
         } else { sources };
         if sources.is_empty() { continue }
         let sources = &sources;
         let (next, changed) = as3c::into_package(&swf, sources).context("compiling the project's ActionScript into the package")?;
         swf = next;
         for m in changed.replaced.iter().chain(&changed.added) {
-            if !taken.insert(m.clone()) && n != 1 { media.not_written.push(format!("{m}: changed in its script and on its animation, and the animation's is the one used")); }
+            if !taken.insert(m.clone()) && n != 1 && n != 4 { media.not_written.push(format!("{m}: changed in its script and on its animation, and the animation's is the one used")); }
         }
         code.extend(changed.replaced.iter().map(|m| format!("replaced {m}")));
         code.extend(changed.added.iter().map(|m| format!("added {m}")));
@@ -2517,7 +2599,7 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
     }
     // the plugins the project uses, their SSF2 halves compiled in
     let mut plugins = Vec::new();
-    let new_labels: Vec<&str> = added.fresh.iter().map(|f| f.anim.as_str()).collect();
+    let new_labels: Vec<&str> = added.fresh.iter().filter(|f| root.as_ref().is_some_and(|r| r.entity == f.entity)).map(|f| f.anim.as_str()).collect();
     let (swf, trail) = match crate::plugins::trail_into_ssf2(dir, &swf, &renames, &new_labels).context("putting the trail in the package")? {
         Some((swf, t)) => {
             media.not_written.extend(t.missing.iter().map(|m| format!("{m}: its trail is not drawn, as where its frames are in the package isn't known")));
@@ -3599,7 +3681,7 @@ pub(crate) mod tests {
         let main = texts(&built).remove("hero_fighter").unwrap();
         let frame = main.split("function ").find(|m| m.contains("\"spin\"")).unwrap_or_else(|| panic!("{main}"));
         assert!(!frame.contains("alpha"), "{frame}");
-        assert!(built.labels.iter().chain(&built.media).any(|w| w.contains("most of the fighter's label frames")), "{:?} {:?}", built.labels, built.media);
+        assert!(built.labels.iter().chain(&built.media).any(|w| w.contains("most of the other labels' frames")), "{:?} {:?}", built.labels, built.media);
         // one whose name is taken is not put in
         let mine = moves().copy("refused");
         let mut e = mine.json(MAIN);
@@ -3610,8 +3692,8 @@ pub(crate) mod tests {
         assert_eq!(counts(&std::fs::read(&built.path).unwrap()), counts(&moves().package));
     }
 
-    /// an animation of another entity copied to the fighter is in its package, as a new one is; the package has no
-    /// place for one anywhere else
+    /// an animation of another entity copied to the fighter is in its package, as a new one is, and one of the
+    /// fighter's copied to an effect. not one the package has no clip of
     #[test]
     fn an_animation_copied_to_the_fighter_is_in_its_package() {
         let mine = moves().copy("across");
@@ -3620,19 +3702,35 @@ pub(crate) mod tests {
         let (path, name) = others.iter().find_map(|(p, e)| e["animations"].as_array()?.iter().filter_map(|a| a["name"].as_str()).find(|n| !layers_on(e, n, "IMAGE").is_empty()).map(|n| (p.clone(), n.to_string()))).unwrap();
         let key = |p: &str| Path::new(p).file_stem().unwrap().to_string_lossy().to_string();
         let op = |entity: &str, names: Value, more: Value| { let mut o = json!({ "op": "animations", "entity": key(entity), "names": names }); for (k, v) in more.as_object().unwrap() { o[k] = v.clone(); } crate::trail_view::library_op(&mine.project, &o) };
-        for (from, more) in [(MAIN, json!({ "into": key(&path) })), (path.as_str(), json!({ "into": key(MAIN), "move": true })), (path.as_str(), json!({ "make": "library/entities/Apart.entity" }))] {
-            let what = if from == MAIN { "crouch" } else { name.as_str() };
-            let said = op(from, json!([what]), more.clone()).unwrap_err();
+        for (from, more) in [(path.as_str(), json!({ "into": key(MAIN), "move": true })), (path.as_str(), json!({ "make": "library/entities/Apart.entity" }))] {
+            let said = op(from, json!([name]), more.clone()).unwrap_err();
             assert!(said.contains("animationsAnywhere"), "{more}: {said}");
         }
         let before = anims(&mine.dir);
         op(&path, json!([name]), json!({ "into": key(MAIN) })).unwrap();
         let came = anims(&mine.dir).last().unwrap().clone();
+        op(MAIN, json!(["crouch"]), json!({ "into": key(&path) })).unwrap();
         let built = for_ssf2(&mine.project).unwrap();
         assert!(built.not_written().is_empty(), "{:?}", built.not_written());
         let again = Imported::new("hero", std::fs::read(&built.path).unwrap(), &[]).copy("across again");
         assert_eq!(anims(&again.dir), [before, vec![came.clone()]].concat());
         assert!(!layers_on(&again.json(MAIN), &came, "IMAGE").is_empty());
+        // (an import reads an effect's pictures only, as it has no boxes)
+        let mut was = seen(&mine.dir, &path, "crouch");
+        was.iter_mut().for_each(|f| f.retain(|p| !p.0.ends_with("_BOX")));
+        assert_eq!(seen(&again.dir, &path, "crouch")[..was.len()], was[..]);
+        // one the package has no clip of (a menu, or another package's) takes none, and one made there is said once
+        let mine = moves().copy("no clip");
+        let kept = mine.dir.join("source").join(TIMELINES);
+        let mut clips: Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
+        clips.as_object_mut().unwrap().remove(&path).unwrap();
+        std::fs::write(&kept, clips.to_string()).unwrap();
+        let said = crate::trail_view::library_op(&mine.project, &json!({ "op": "animations", "entity": key(MAIN), "names": ["crouch"], "into": key(&path) })).unwrap_err();
+        assert!(said.contains("has no clip of"), "{said}");
+        another(&mine, &path, &name, "extra", 5.0, "");
+        let built = for_ssf2(&mine.project).unwrap();
+        assert!(built.not_written().len() == 1 && built.not_written()[0].contains("extra: a new animation, not put in the package: the package has no clip"), "{:?}", built.not_written());
+        assert!(std::fs::read(&built.path).unwrap() == moves().package);
     }
 
     /// a project whose scripts keep only the numbers of its fighter's attacks: a move copied or renamed there has its
@@ -3675,6 +3773,124 @@ pub(crate) mod tests {
         assert_eq!((num(&hits, &["spin", "hitbox0", "damage"]), num(&hits, &["spin", "hitbox0", "effect_id"]), num(&hits, &["spin", "hitbox1"])), (Some(Said::Num(21.0)), Some(Said::Str("effect_hit1".into())), None));
         assert_eq!((num(&hits, &["a_down", "hitbox0", "damage"]), num(&attacks, &["slam", "chargetime_max"])), (Some(Said::Num(6.0)), Some(Said::Num(30.0))));
         assert_eq!((num(&hits, &["twirl", "hitbox0", "damage"]), num(&hits, &["a_air"]), num(&attacks, &["pose"])), (Some(Said::Num(10.0)), None, None));
+    }
+
+    /// a new animation of `like`'s on the entity at `path`, its first picture `by` to the right, with `code` on it
+    fn another(mine: &Mine, path: &str, like: &str, name: &str, by: f64, code: &str) {
+        let mut e = mine.json(path);
+        again(&mut e, like, name);
+        let l = layers_on(&e, name, "IMAGE").remove(0);
+        let k = by_id(&mut e, "layers", &json!(l))["keyframes"][0].clone();
+        let sym = by_id(&mut e, "keyframes", &k)["symbol"].clone();
+        let x = by_id(&mut e, "symbols", &sym)["x"].as_f64().unwrap();
+        by_id(&mut e, "symbols", &sym)["x"] = json!(x + by);
+        if !code.is_empty() {
+            if layers_on(&e, name, "FRAME_SCRIPT").is_empty() {
+                // (an effect has no script layer of its own)
+                let anim = e["animations"].as_array().unwrap().iter().position(|a| a["name"] == name).unwrap();
+                let long = crate::native_frames::total_of(&e, &e["animations"][anim]);
+                let (l, k) = (format!("{name}-code"), format!("{name}-code-key"));
+                e["keyframes"].as_array_mut().unwrap().push(json!({ "$id": k, "type": "FRAME_SCRIPT", "length": long, "code": "", "pluginMetadata": {} }));
+                e["layers"].as_array_mut().unwrap().push(json!({ "$id": l, "name": "Scripts", "type": "FRAME_SCRIPT", "hidden": false, "locked": false, "keyframes": [k], "language": "", "pluginMetadata": {} }));
+                e["animations"][anim]["layers"].as_array_mut().unwrap().push(json!(l));
+            }
+            recode(&mut e, name, code);
+        }
+        mine.put(path, e.to_string());
+    }
+
+    /// what an animation of the entity at `path` shows, frame by frame: each picture and where it is, and its boxes
+    fn seen(dir: &Path, path: &str, anim: &str) -> Vec<Vec<(String, [i64; 2])>> {
+        let e: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(path)).unwrap()).unwrap();
+        let entities = [(path.to_string(), e.clone())];
+        let files = pictures_by_guid(dir);
+        let a = e["animations"].as_array().unwrap().iter().find(|a| a["name"] == anim).unwrap_or_else(|| panic!("{path} has no {anim}: {:?}", e["animations"].as_array().unwrap().iter().map(|a| &a["name"]).collect::<Vec<_>>()));
+        let on = |l: &String| a["layers"].as_array().unwrap().iter().any(|x| x == l);
+        let mut out = vec![vec![]; crate::native_frames::total_of(&e, a) as usize];
+        for k in ssf2_converter::image_map::keep(&[], &Default::default(), &entities).layers.iter().filter(|k| on(&k.read.layer)) {
+            for (i, w) in k.was.iter().enumerate() { if let Some((g, p)) = w { out[i].push((digest_of(&dir.join(&files[g])), [(p[0] * 10.0).round() as i64, (p[1] * 10.0).round() as i64])); } }
+        }
+        for k in ssf2_converter::box_map::keep(&[], &Default::default(), &entities).iter().filter(|k| on(&k.read.layer)) {
+            for (i, w) in k.was.iter().enumerate() { if let Some(b) = w { out[i].push((k.kind.clone(), [(b[0] * 10.0).round() as i64, (b[1] * 10.0).round() as i64])); } }
+        }
+        out.iter_mut().for_each(|f| f.sort());
+        out
+    }
+
+    const RIVAL: &str = "library/entities/Rival.entity";
+    const SHOT: &str = "library/entities/shotProjectile.entity";
+    const SPARK: &str = "library/entities/hero_spark.entity";
+    const SMOKE: &str = "library/entities/hero_smoke.entity";
+
+    #[test]
+    fn a_new_animation_goes_on_any_entity_the_package_has_a_clip_for() {
+        let both = test_content::fighters(&[Fighter::hero(), Fighter::rival()]);
+        let mine = Imported::new("both", both.clone(), &[]).copy("anywhere");
+        // (a project from before the clips were kept reads its package again for them, and only for a new animation)
+        std::fs::remove_file(mine.dir.join("source").join(TIMELINES)).unwrap();
+        assert_eq!(std::fs::read(for_ssf2(&mine.project).unwrap().path).unwrap(), both);
+        assert!(!mine.dir.join("source").join(TIMELINES).exists());
+        for (path, like, name, by, code) in [(MAIN, "a_down", "spin", 5.0, ""), (RIVAL, "a_down", "spin", 9.0, ""), (SHOT, "projectileIdle", "burst", 7.0, "self.setXSpeed(3);"),
+            (SPARK, "active", "glow", 4.0, "trace(\"glow\");"), (SPARK, "active", "dim", 6.0, ""), (SMOKE, "active", "puff", 8.0, "")] { another(&mine, path, like, name, by, code); }
+        let built = for_ssf2(&mine.project).unwrap();
+        assert!(built.not_written().is_empty(), "{:?}", built.not_written());
+        assert!(mine.dir.join("source").join(TIMELINES).is_file());
+        let again = Imported::new("both", std::fs::read(&built.path).unwrap(), &[]).copy("anywhere again");
+        // (an effect's own frames stand still for one more before the first of the new ones. what is after a new one's last is empty)
+        for (path, was, now) in [(MAIN, "spin", "spin"), (RIVAL, "spin", "spin"), (SHOT, "burst", "projectile_burst"), (SHOT, "projectileIdle", "projectileIdle"), (SPARK, "active", "active"), (SPARK, "glow", "glow"), (SPARK, "dim", "dim"), (SMOKE, "puff", "puff")] {
+            let (was, mut got) = (seen(&mine.dir, path, was), seen(&again.dir, path, now));
+            assert!(got.len() - was.len() <= 2, "{path} {now}: {} and {}", was.len(), got.len());
+            got.truncate(was.len());
+            assert_eq!(got, was, "{path} {now}");
+        }
+        let texts = texts(&built);
+        let runs = |class: &str| -> Vec<(u32, String)> { let t = &texts[class]; crate::native_frames::frame_list(t).into_iter().map(|(f, m)| (f, crate::native_frames::method_body(t, &m).unwrap())).collect() };
+        let is = |l: &[(u32, &str)]| -> Vec<(u32, String)> { l.iter().map(|(f, c)| (*f, c.to_string())).collect() };
+        assert_eq!(runs("hero_spark"), is(&[(3, "gotoAndPlay(1);"), (5, "trace(\"glow\");"), (7, "gotoAndPlay(\"glow\");"), (8, "gotoAndPlay(1);"), (12, "gotoAndPlay(\"dim\");")]));
+        assert_eq!(runs("hero_smoke"), is(&[(2, "gotoAndPlay(1);"), (5, "gotoAndPlay(\"puff\");")]));
+        // (its one label ran on to nothing. now there is another after it)
+        assert_eq!(runs("hero_shot"), is(&[(0, "stop();"), (1, "stop();")]));
+        // the project the package makes publishes it as it is
+        assert!(std::fs::read(&for_ssf2(&again.project).unwrap().path).unwrap() == std::fs::read(&built.path).unwrap());
+    }
+
+    #[test]
+    fn a_new_animation_beside_other_edits_of_its_clip() {
+        let hero = |change: &dyn Fn(&mut Parts, &mut Vec<as3c::Source>)| Imported::new("hero", test_content::fighters_with(&[Fighter::hero()], |p, s| change(p, s)), &[]);
+        // an effect one frame longer, its own code kept, and one with no list of what it was imported with
+        let imported = hero(&|_, sources| { let s = sources.iter_mut().find(|s| s.text.contains("class hero_spark ")).unwrap(); *s = timeline("hero_spark", "", &[(2, "stop();".into())]); });
+        let mine = imported.copy("longer");
+        another(&mine, SPARK, "active", "glow", 4.0, "");
+        let mut e = mine.json(SPARK);
+        stretch(&mut e, "active", 1);
+        mine.put(SPARK, e.to_string());
+        std::fs::remove_file(mine.dir.join("source").join(ENTITIES)).unwrap();
+        let built = for_ssf2(&mine.project).unwrap();
+        assert!(built.media.iter().any(|m| m.contains("hero_spark.entity glow: a label at the end of its own clip, 3 frame(s)")), "{:?} {:?}", built.media, built.not_written());
+        let again = Imported::new("hero", std::fs::read(&built.path).unwrap(), &[]).copy("longer again");
+        for anim in ["active", "glow"] { let was = seen(&mine.dir, SPARK, anim); assert_eq!(seen(&again.dir, SPARK, anim)[..was.len()], was[..], "{anim}"); }
+        let text = &texts(&built)["hero_spark"];
+        assert!(text.contains("stop();") && text.contains("gotoAndPlay(\"glow\")"), "{text}");
+        // a timeline that plays on past its last label
+        let imported = hero(&|parts, sources| {
+            let root = parts.clips.iter_mut().find(|c| c.class.as_deref() == Some("hero_shot")).unwrap();
+            let again = root.frames[0].clone();
+            root.frames.push(again);
+            let s = sources.iter_mut().find(|s| s.text.contains("class hero_shot ")).unwrap();
+            *s = timeline("hero_shot", "", &[(0, "trace(1);".into())]);
+        });
+        let mine = imported.copy("plays on");
+        let shot = entities_of(&mine.dir).unwrap().into_iter().map(|e| e.0).find(|p| p.contains("shot")).unwrap();
+        another(&mine, &shot, "projectileIdle", "burst", 7.0, "");
+        let built = for_ssf2(&mine.project).unwrap();
+        assert!(built.not_written().iter().any(|n| n.contains("burst: a new animation, not put in the package: its timeline plays on past its last label")), "{:?}", built.not_written());
+        assert!(std::fs::read(&built.path).unwrap() == imported.package);
+        // one whose name is taken, and one whose clip's code counts its frames
+        let imported = hero(&|_, sources| { let s = sources.iter_mut().find(|s| s.text.contains("class hero_spark ")).unwrap(); *s = timeline("hero_spark", "", &[(0, "trace(totalFrames);".into())]); });
+        let mine = imported.copy("counted");
+        another(&mine, SPARK, "active", "glow", 4.0, "");
+        let built = for_ssf2(&mine.project).unwrap();
+        assert!(built.not_written().iter().any(|n| n.contains("goes by how many frames it has")), "{:?}", built.not_written());
     }
 
     fn main_clip(parts: &Parts) -> usize { parts.clips.iter().position(|c| c.class.as_deref() == Some("hero_fighter")).unwrap() }

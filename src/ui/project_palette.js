@@ -1464,8 +1464,11 @@
     appPrompt(what==="new"?"New animation":what==="duplicate"?"Duplicate "+name:"Rename "+name, what==="new"?"":what==="duplicate"?name+"_copy":name, what==="new"?"Create":what==="duplicate"?"Duplicate":"Rename",
       to=>{ if(what==="new") go({ name:to }); else if(to!==name) go({ name:name, to:to }); });
   }
-  // the entities an animation of the open one can go to (an SSF2 package takes one only on its fighter)
-  function animTargets(){ const d=TRAIL.data, stem=TRAIL.entityOpen||TRAIL.home; return ((d&&d.entities)||[]).filter(e=>!e.broken&&e.file!==stem&&(edCan("animationsAnywhere")||(d.fighterEntity&&e.path===d.fighterEntity))); }
+  // whether an entity (by its path) takes an animation of another: an SSF2 package has a clip for its fighters, projectiles and
+  // effects only (an older project does not say which until it is published)
+  function animTakes(path){ const t=(TRAIL.data||{}).takesAnimations; return edCan("animationsAnywhere")||!t||t.indexOf(path)>=0; }
+  // the entities an animation of the open one can go to
+  function animTargets(){ const d=TRAIL.data, stem=TRAIL.entityOpen||TRAIL.home; return ((d&&d.entities)||[]).filter(e=>!e.broken&&e.file!==stem&&animTakes(e.path)); }
   // an animation of the open entity, or all the selected ones it is among, in the entity's order
   function animPicked(name){
     const d=TRAIL.data, stem=TRAIL.entityOpen||TRAIL.home, seq=TRAIL.seq||[]; if(seq.indexOf(overKey(stem, name))<0) return [name];
@@ -1485,7 +1488,7 @@
   function animCopy(names, cut){ const d=TRAIL.data; if(!d||!names.length||(cut&&!edCan("animationsAnywhere"))) return 0; ED.anims={ project:d.path, entity:TRAIL.entityOpen||TRAIL.home, names:names, cut:!!cut }; ED.clip=null; trailLibrary(); peerSoon(); return names.length; }
   // (what an undo or a delete took is no longer held)
   function animHeld(){ const d=TRAIL.data, a=ED.anims, e=a&&d&&a.project===d.path&&(d.entities||[]).find(x=>x.file===a.entity); return e&&a.names.every(n=>(e.animations||[]).indexOf(n)>=0)?a:null; }
-  function animCanPaste(stem){ const a=animHeld(), e=a&&TRAIL.data.entities.find(x=>x.file===stem); return !!e&&!e.broken&&(!a.cut||a.entity!==stem)&&(edCan("animationsAnywhere")||(!!TRAIL.data.fighterEntity&&edEntPath(stem)===TRAIL.data.fighterEntity)); }
+  function animCanPaste(stem){ const a=animHeld(), e=a&&TRAIL.data.entities.find(x=>x.file===stem); return !!e&&!e.broken&&(!a.cut||a.entity!==stem)&&animTakes(edEntPath(stem)); }
   function animPaste(stem){ stem=stem||TRAIL.entityOpen||TRAIL.home; const a=animHeld(); if(!animCanPaste(stem)) return 0; animsPut(a.entity, a.names, a.cut, { into:stem }, ()=>{ if(a.cut) ED.anims=null; peerSoon(); }); return a.names.length; }
   // (the list is what the keys act on from a press in it until one anywhere else)
   let ANIM_HAND=false; document.addEventListener("pointerdown", e=>{ if(e.target.closest&&!e.target.closest(".ctx")) ANIM_HAND=!!e.target.closest("#trail-lib"); }, true);

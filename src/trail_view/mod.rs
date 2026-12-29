@@ -320,6 +320,8 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
     out["recipeReads"] = json!(read_of("mode."));
     out["settings"] = Value::Object(known);
     out["fighterEntity"] = json!(crate::native_project::fighter_entity(dir));
+    // (the entities of an SSF2 package a new animation can go in. null where that takes reading the package again: the library says then)
+    out["takesAnimations"] = json!(crate::native_project::takes_animations(dir));
     // (what the wizard for a new look offers: only a kit that reads them has them)
     out["textures"] = if fallbacks_has_texture { crate::trail_textures::shown(dir) } else { Value::Null };
     out["stamps"] = Value::Object(marks);

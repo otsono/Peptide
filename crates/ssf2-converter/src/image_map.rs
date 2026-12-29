@@ -396,7 +396,7 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
     let mut spaces = spaces_of(kept);
     for f in fresh {
         let at = spaces.entry((f.entity.as_str(), f.anim.as_str())).or_default();
-        for i in 0..f.frames { at.entry(i * f.step).or_insert((f.clip, i as u16, f.space)); }
+        for i in 0..f.frames { at.entry(i * f.step).or_insert((f.clip, f.from + i as u16, f.space)); }
     }
     let mut want = |key: (u16, u16, String), change: Option<Change>, by: String, edited: bool, via: Option<Stack>, plan: &mut Plan| {
         match set.get(&key) {

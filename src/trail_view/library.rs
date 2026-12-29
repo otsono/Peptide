@@ -581,7 +581,8 @@ fn animations_across(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String,
         let to = op["into"].as_str().ok_or("copying animations needs the entity they go to")?;
         let at = find_entity(&lib, to).ok_or_else(|| format!("there's no entity called {to} in this project"))?;
         if at == path && moved { return Err("that's the entity they are in already".into()); }
-        if anywhere.is_err() && crate::native_project::fighter_entity(dir).is_none_or(|f| dir.join(f) != at) { anywhere?; }
+        // (an entity whose clip an SSF2 package has takes one. an older project says which at its next export)
+        if anywhere.is_err() && crate::native_project::takes_animations(dir).is_some_and(|t| !t.iter().any(|p| dir.join(p) == at)) { return Err(format!("the package has no clip of {to} for an animation to go on")); }
         let (text, json) = read(&at)?;
         (at, (Some(text), json))
     };

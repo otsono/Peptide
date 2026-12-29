@@ -149,6 +149,7 @@ pub fn generate(output_dir: &Path, char_name: &str, char_pascal: &str, data: &Ch
         &entity_gen::generate_entity(data, &char_id, sprite_boxes, img_result, populated_jabs),
         &if crate::kept::on() { Default::default() } else { entity_gen::turned_throws(data) });
     fs::write(entities_dir.join(&char_entity_filename), &char_entity_json)?;
+    if let Some(root) = crate::kept::order().0 { crate::kept::note(&entities_dir.join(&char_entity_filename), root, true); }
     let _ = entity_gen::take_dropped_animations();
 
     // Generate .meta sidecar files for each sprite PNG. Image GUIDs are
@@ -362,6 +363,7 @@ pub fn generate(output_dir: &Path, char_name: &str, char_pascal: &str, data: &Ch
             log::warn!("Effect '{}' has no extractable images ({} frames) — renders blank in the editor (no vector/bitmap content found to rasterize)", effect.name, effect.frame_count);
         }
         note_entity_written(&entities_dir.join(&filename));
+        if !imported.iter().any(|(e, _)| e.name == effect.name) { crate::kept::note(&entities_dir.join(&filename), effect.sprite_id, false); }
         fs::write(entities_dir.join(&filename), entity_json)?;
         let anim_names = entity_gen::effect_animation_names(effect);
         log::info!(

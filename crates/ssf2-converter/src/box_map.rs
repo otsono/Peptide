@@ -400,10 +400,11 @@ pub enum Change {
 /// (with the picture layers it is read off)
 pub struct Spot { pub entity: String, pub anim: String, pub layers: Vec<String>, pub step: usize, pub at: BTreeMap<usize, (u16, u16, Affine)> }
 
-/// an animation the import did not make, on a clip made for it (`clip_write::add_label`): the clip's
-/// frames, the editor's to each, and the editor's space to the clip's
+/// an animation the import did not make, on a clip made for it (`clip_write::add_label`) or on frames put
+/// after a clip's own (`clip_write::add_range`): the clip, the frame it starts on there, how many it has, the
+/// editor's to each, and the editor's space to the clip's
 #[derive(Debug, Clone)]
-pub struct Fresh { pub entity: String, pub anim: String, pub clip: u16, pub frames: usize, pub step: usize, pub space: Affine }
+pub struct Fresh { pub entity: String, pub anim: String, pub clip: u16, pub from: u16, pub frames: usize, pub step: usize, pub space: Affine }
 
 impl Change {
     /// the same but for what rounding leaves between two editor spaces, and the layer a new placement is for
@@ -592,7 +593,7 @@ pub fn plan(kept: &[Kept], entities: &[(String, Value)], fresh: &[Fresh], spots:
             }
             // where its frames are: the clip made for it, or the animation's, from a box of the import's on it, or else a picture
             let (step, at): (usize, BTreeMap<usize, (u16, u16, Affine)>) = if let Some(f) = fresh.iter().find(|f| f.entity == *path && anims.contains(&f.anim)) {
-                (f.step, (0..f.frames).map(|i| (i * f.step, (f.clip, i as u16, f.space))).collect())
+                (f.step, (0..f.frames).map(|i| (i * f.step, (f.clip, f.from + i as u16, f.space))).collect())
             } else if let Some(k) = kept.iter().find(|k| k.entity == *path && !k.read.frames.is_empty() && shares(k, &anims)) {
                 let Some(space) = clip_space(k) else { continue };
                 (k.step as usize, k.read.frames.iter().enumerate().map(|(i, f)| (i * k.step as usize, (k.read.clip, f.frame, space))).collect())
