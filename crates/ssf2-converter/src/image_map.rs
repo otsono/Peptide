@@ -232,7 +232,7 @@ struct Ent<'a> { json: &'a Value, layers: HashMap<&'a str, &'a Value>, kfs: Hash
 impl<'a> Ent<'a> {
     fn of(json: &'a Value) -> Ent<'a> {
         let by_id = |key: &str| -> HashMap<&'a str, &'a Value> { json[key].as_array().into_iter().flatten().filter_map(|x| Some((x["$id"].as_str()?, x))).collect() };
-        Ent { json, layers: by_id("layers"), kfs: by_id("keyframes"), syms: by_id("symbols") }
+        Ent { json, layers: crate::box_map::layers_on(json, by_id("layers")), kfs: by_id("keyframes"), syms: by_id("symbols") }
     }
 
     /// the picture an image layer shows on each engine frame, and where, as long as the layer runs
@@ -322,6 +322,51 @@ pub fn plan(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Stri
     }
 }
 
+/// each animation's frames: where the clip has a frame of its own, the clip, its frame and the
+/// editor's space to the clip's there
+fn spaces_of(kept: &Images) -> HashMap<(&str, &str), BTreeMap<usize, (u16, u16, Affine)>> {
+    let mut spaces: HashMap<(&str, &str), BTreeMap<usize, (u16, u16, Affine)>> = HashMap::new();
+    for k in &kept.layers {
+        for (r, s) in k.read.frames.iter().enumerate() {
+            let (Some(s), Some(w)) = (s, k.was.get(r * k.step).cloned().flatten()) else { continue };
+            if k.read.nest.get(r).is_some_and(Option::is_some) { continue }
+            let Some(space) = clip_space(s, &w) else { continue };
+            for a in &k.anims { spaces.entry((k.entity.as_str(), a.as_str())).or_default().entry(r * k.step).or_insert((s.clip, s.frame, space)); }
+        }
+    }
+    // (a frame with no picture of the package's own is a frame of its clip all the same, where the
+    // animation plays that clip straight through and draws it in one place)
+    let mut runs: HashMap<(&str, &str), usize> = HashMap::new();
+    for k in &kept.layers { for a in &k.anims { let n = runs.entry((k.entity.as_str(), a.as_str())).or_default(); *n = (*n).max(k.read.frames.len() * k.step); } }
+    for (key, at) in &mut spaces {
+        let step = kept.layers.iter().find(|k| k.entity == key.0 && k.anims.iter().any(|a| a == key.1)).map_or(1, |k| k.step.max(1));
+        let Some((&i, &(clip, frame, space))) = at.first_key_value() else { continue };
+        let Some(from) = (frame as usize).checked_sub(i / step) else { continue };
+        if !at.iter().all(|(i, (c, f, s))| *c == clip && *f as usize == from + i / step && s.iter().zip(&space).all(|(a, b)| (a - b).abs() < 1e-3)) { continue }
+        for i in (0..runs.get(key).copied().unwrap_or(0)).step_by(step) { at.entry(i).or_insert((clip, (from + i / step) as u16, space)); }
+    }
+    spaces
+}
+
+/// the same, for a box put on an animation with no box of the package. a frame with no picture of its own is where the
+/// frame before it is
+pub fn spots(kept: &Images) -> Vec<crate::box_map::Spot> {
+    spaces_of(kept).into_iter().map(|((entity, anim), mut at)| {
+        let mine: Vec<&Kept> = kept.layers.iter().filter(|k| k.entity == entity && k.anims.iter().any(|a| a == anim)).collect();
+        let step = mine.first().map_or(1, |k| k.step.max(1));
+        let runs = mine.iter().map(|k| k.read.frames.len() * k.step).max().unwrap_or(0);
+        if let Some((from, clip)) = at.first_key_value().and_then(|(i, s)| Some(((s.1 as usize).checked_sub(i / step)?, s.0))) {
+            if at.iter().all(|(i, s)| s.0 == clip && s.1 as usize == from + i / step) {
+                for i in (0..runs).step_by(step) {
+                    let Some(space) = at.range(..=i).next_back().or(at.first_key_value()).map(|(_, s)| s.2) else { continue };
+                    at.entry(i).or_insert((clip, (from + i / step) as u16, space));
+                }
+            }
+        }
+        crate::box_map::Spot { entity: entity.into(), anim: anim.into(), layers: mine.iter().map(|k| k.read.layer.clone()).collect(), step, at }
+    }).collect()
+}
+
 /// one plan with the copies `forks` made: the edits that come through a placement placing a copy
 /// are the copy's. what it gives back too: the copies it wants made
 fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<String, Painter>, forks: &BTreeMap<(u16, u16, u16), u16>, fresh: &[crate::box_map::Fresh]) -> Result<(Plan, BTreeSet<(u16, u16, u16)>)> {
@@ -348,28 +393,7 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
     // frame was edited (a frame left as imported gives way to one that was)
     let mut set: BTreeMap<(u16, u16, String), (Option<Change>, String, bool, Option<Stack>)> = BTreeMap::new();
     let ents: HashMap<&str, Ent> = entities.iter().map(|(p, j)| (p.as_str(), Ent::of(j))).collect();
-    // each animation's frames: where the clip has a frame of its own, the clip, its frame and the
-    // editor's space to the clip's there
-    let mut spaces: HashMap<(&str, &str), BTreeMap<usize, (u16, u16, Affine)>> = HashMap::new();
-    for k in &kept.layers {
-        for (r, s) in k.read.frames.iter().enumerate() {
-            let (Some(s), Some(w)) = (s, k.was.get(r * k.step).cloned().flatten()) else { continue };
-            if k.read.nest.get(r).is_some_and(Option::is_some) { continue }
-            let Some(space) = clip_space(s, &w) else { continue };
-            for a in &k.anims { spaces.entry((k.entity.as_str(), a.as_str())).or_default().entry(r * k.step).or_insert((s.clip, s.frame, space)); }
-        }
-    }
-    // (a frame with no picture of the package's own is a frame of its clip all the same, where the
-    // animation plays that clip straight through and draws it in one place)
-    let mut runs: HashMap<(&str, &str), usize> = HashMap::new();
-    for k in &kept.layers { for a in &k.anims { let n = runs.entry((k.entity.as_str(), a.as_str())).or_default(); *n = (*n).max(k.read.frames.len() * k.step); } }
-    for (key, at) in &mut spaces {
-        let step = kept.layers.iter().find(|k| k.entity == key.0 && k.anims.iter().any(|a| a == key.1)).map_or(1, |k| k.step.max(1));
-        let Some((&i, &(clip, frame, space))) = at.first_key_value() else { continue };
-        let Some(from) = (frame as usize).checked_sub(i / step) else { continue };
-        if !at.iter().all(|(i, (c, f, s))| *c == clip && *f as usize == from + i / step && s.iter().zip(&space).all(|(a, b)| (a - b).abs() < 1e-3)) { continue }
-        for i in (0..runs.get(key).copied().unwrap_or(0)).step_by(step) { at.entry(i).or_insert((clip, (from + i / step) as u16, space)); }
-    }
+    let mut spaces = spaces_of(kept);
     for f in fresh {
         let at = spaces.entry((f.entity.as_str(), f.anim.as_str())).or_default();
         for i in 0..f.frames { at.entry(i * f.step).or_insert((f.clip, i as u16, f.space)); }
@@ -403,6 +427,8 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
     for k in &kept.layers {
         layers_done.insert((k.entity.as_str(), k.read.layer.as_str()));
         let Some(e) = ents.get(k.entity.as_str()) else { continue };
+        // (on no animation as it was imported, nor now)
+        if k.anims.is_empty() && !e.layers.contains_key(k.read.layer.as_str()) { continue }
         let label = format!("{} {}", k.entity, k.anims.first().map(String::as_str).or_else(|| e.layers.get(k.read.layer.as_str())?["name"].as_str()).unwrap_or(&k.read.layer));
         let beside = kept.layers.iter().filter(|o| o.entity == k.entity && o.anims.iter().any(|a| k.anims.contains(a))).map(|o| o.read.layer.clone());
         let Some(runs) = runs_now(e.json, &e.layers, &e.kfs, &k.read.layer, &k.anims, beside) else {

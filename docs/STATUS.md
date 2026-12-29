@@ -3133,8 +3133,10 @@ export"), and SSF2 Live plays that package. what is still missing:
   the clip it places, each piece by its own (a picture drawn from the animation's placement and
   from pieces inside a clip it places moves each in its own clip: kirby's copied falcon punch).
 - box edits with no place in the package are reported, not written: a box frame past the end of a
-  clip that keeps its length, a box layer on an animation with no box of the package, one the converter added
-  for Fraymakers (the item box's custom boxes) edited (DEVELOPMENT "SSF2 boxes").
+  clip that keeps its length, and one the converter added for Fraymakers (the item box's custom boxes)
+  edited (DEVELOPMENT "SSF2 boxes"). a point goes in as a box: a grab's hold point as the
+  package's own grab hold box, any other as a custom box, which it is when the package is imported again. a
+  stage's points are not written.
 - a picture edit changes the picture everywhere the package shows it: the package keeps one bitmap
   per picture, shared by every clip that places it. two files of the library drawn from one picture
   (two fighters of a package) are one edit: painted apart, one is put in and the other reported.
@@ -3165,20 +3167,20 @@ export"), and SSF2 Live plays that package. what is still missing:
   chips of the packages it has loaded.
 - a frame label is written back when its animation is renamed. code that sends the fighter to a
   renamed label by its old name is left as it is. a label inside an animation goes on the clip it shows
-  (DEVELOPMENT "SSF2 labels"). reported, not written: a point, code on an animation whose clip has none of its
-  own, a script outside `library/scripts`. a project imported before `source/marks.json` was kept
-  has no label or point edits written, which it says when opened: import the package again.
+  (DEVELOPMENT "SSF2 labels"). reported, not written: code on an animation whose clip has none of its
+  own, a script outside `library/scripts`.
 - a trail is drawn on a renamed or added animation of an SSF2 fighter too. reported, not drawn: one on an
-  animation that adds frames from its clip's start. Convert to Fraymakers leaves the trails out, and says so.
+  animation that adds frames from its clip's start. Convert to Fraymakers takes the trails along
+  (DEVELOPMENT "SSF2 trails to Fraymakers"). reported, not taken: a trail on an animation the Fraymakers fighter has none of.
 - an animation added to a fighter becomes a label at the end of its timeline, with a clip and a class of
-  its own (DEVELOPMENT "SSF2 new animations"). its pictures, boxes, labels and frame scripts are written,
-  points (reported) and bodies are not. played in the game on an edited sandbag: a new move with values of its own
+  its own (DEVELOPMENT "SSF2 new animations"). its pictures, boxes, points, labels and frame scripts are written,
+  bodies are not. played in the game on an edited sandbag: a new move with values of its own
   runs to its end and hits, a move made longer plays its new frames once the code that ends it is moved
   to the new last frame, two moves that shared a clip each show their own opacity, and an added picture
   wears the costumes. it plays only when
-  code sends the fighter to it, and its attacks need values under its name in the attack data; the export
-  says both. refused, and said: a fighter whose label frames do not all run one code (kirby), a name a
-  label has, a layer another animation is or was on, code that did not read or does not compile. one added to a
+  code sends the fighter to it, and starts as an attack only with an entry of its name in the attack data; the export
+  says both. where the fighter's label frames or clips do not all run one code, the new one runs what
+  most do, and that is said. refused, and said: a name a label has, a layer another animation is or was on, code that did not read or does not compile. one added to a
   projectile, an effect, a menu entity or the second fighter of a package is not written.
 - SSF2 has no assists, and SSF2 Live plays a music project as one of no fighter: a stage picks its
   own music.

@@ -52,7 +52,8 @@
     "publishForms": true,
     "costumeSettings": true,
     "animationsAnywhere": false,
-    "points": false,
+    // a grab's hold point is its own grab hold box, and any other point a custom box its code can read
+    "points": true,
     "stagePieces": false,
     "manifestLinks": false
   }

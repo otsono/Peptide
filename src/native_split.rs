@@ -129,7 +129,7 @@ fn edits(dir: &Path, swf_bytes: &[u8], record: &Record, root: &Root, unit: &Unit
     let entities = [(root.entity.clone(), e)];
     split_up(&mut r, root, &[(copy.clone(), class.to_string())]);
     if longer != 0 { ssf2_converter::clip_length::fit(swf_bytes, &mut r.boxes, &mut r.images, &mut r.shown, &entities, Some(&root.timeline), &[copy], |c| native_frames::clip_code(dir, c))?; }
-    let mut changes = ssf2_converter::box_map::plan(&r.boxes, &entities, &[])?.changes;
+    let mut changes = ssf2_converter::box_map::plan(&r.boxes, &entities, &[], &ssf2_converter::image_map::spots(&r.images))?.changes;
     changes.extend(ssf2_converter::image_map::plan(&r.images, &entities, painters, &[])?.changes);
     Ok(Edits { changes, code: native_frames::edited(dir, &r.shown)?, longer })
 }

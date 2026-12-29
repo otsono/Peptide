@@ -47,11 +47,14 @@ fn line_of(swf_bytes: &[u8], clip: u16) -> Result<Line> {
     Ok(Line { labels, shown, frames: frame.max(s.num_frames as u32) })
 }
 
-/// a label whose clip a new one can be placed like, and that every animation of the fighter reads in one
-/// space of the editor's
-fn like(dir: &Path, swf_bytes: &[u8], record: &Record, root: &Root, line: &Line) -> Result<Like> {
-    let classes = native_frames::classes_of(dir)?;
-    let mut found: Option<(Like, Affine)> = None;
+/// a class for a clip where the clip to go by has none that read
+const BARE: &str = "package {\n\timport flash.display.MovieClip;\n\n\tpublic dynamic class Bare extends MovieClip {\n\t\tpublic function Bare() {\n\t\t\tsuper();\n\t\t}\n\t}\n}\n";
+
+/// a label whose clip a new one can be placed like, laid out in the editor as most of the fighter's
+/// animations are, and whether all of them are
+fn like(swf_bytes: &[u8], record: &Record, root: &Root, line: &Line, classes: &HashMap<String, String>) -> Result<(Like, bool)> {
+    // (each space the animations are laid out in: a label to go by, how many are in it, and the space)
+    let mut found: Vec<(Like, usize, Affine)> = Vec::new();
     // (a box is read exactly where its clip is placed. a picture is read turned and sized without its skew, so
     // where one is says so only for a fighter with no box)
     let boxed = record.boxes.iter().any(|k| k.entity == root.entity && !k.read.frames.is_empty());
@@ -64,25 +67,19 @@ fn like(dir: &Path, swf_bytes: &[u8], record: &Record, root: &Root, line: &Line)
         let boxes = record.boxes.iter().find(|k| on(&k.entity, &k.anims) && !k.read.frames.is_empty()).and_then(|k| Some((k.read.clip, box_map::clip_space(k)?, k.step as usize)));
         let Some((read, space, step)) = boxes.or(picture) else { continue };
         let Some((depth, (clip, at, _))) = line.shown.get(*frame as usize).and_then(|f| f.iter().find(|(_, p)| p.2 && p.0 == read)) else { continue };
-        // (the editor's space to the fighter's own: the one its animations have to share)
+        // (the editor's space to the fighter's own)
         let shared = then(at, &space);
-        match &found {
-            Some((_, one)) => if one.iter().zip(&shared).enumerate().any(|(i, (a, b))| (a - b).abs() > if i < 4 { 0.01 } else { 0.5 }) { bail!("the fighter's animations are not all laid out in one space") },
-            None => {
-                let Some(class) = class_of(swf_bytes, *clip)? else { continue };
-                let short = class.rsplit('.').next().unwrap_or(&class);
-                // (a new class has none of its methods, so its constructor can use none but the frames it lists)
-                let reads = classes.get(&class).and_then(|t| native_frames::method_span(t, short).map(|(s, e, _)| {
-                    let made = ssf2_converter::re!(r"addFrameScript\([^)]*\)").replace(&t[s..e], "");
-                    let uses = |m: &str| m != short && made.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$').any(|w| w == m);
-                    !ssf2_converter::as3_source::UNREAD.iter().any(|m| made.contains(m)) && !ssf2_converter::re!(r"\bfunction (?:[gs]et )?([\w$]+)\(").captures_iter(t).any(|c| uses(&c[1]))
-                }));
-                if reads != Some(true) { continue }
-                found = Some((Like { label: label.clone(), depth: *depth, class, space, step: step.max(1) }, shared));
-            }
+        let class = class_of(swf_bytes, *clip)?.filter(|c| classes.contains_key(c)).unwrap_or_default();
+        let one = Like { label: label.clone(), depth: *depth, class, space, step: step.max(1) };
+        match found.iter_mut().find(|(_, _, s)| s.iter().zip(&shared).enumerate().all(|(i, (a, b))| (a - b).abs() <= if i < 4 { 0.01 } else { 0.5 })) {
+            // (one whose class did not read gives way to one whose did)
+            Some((had, n, _)) => { *n += 1; if had.class.is_empty() && !one.class.is_empty() { *had = one; } }
+            None => found.push((one, 1, shared)),
         }
     }
-    found.map(|f| f.0).ok_or_else(|| anyhow!("no animation of the fighter has a clip whose code read to go by"))
+    let same = found.len() == 1;
+    // (of as many, the first)
+    found.into_iter().rev().max_by_key(|f| f.1).map(|f| (f.0, same)).ok_or_else(|| anyhow!("no animation of the fighter shows a clip of the package to go by"))
 }
 
 impl Added {
@@ -113,15 +110,15 @@ pub fn add(dir: &Path, swf_bytes: Vec<u8>, record: &Record, root: Option<&Root>,
     let find = |list: &str| -> HashMap<&str, &Value> { entity[list].as_array().into_iter().flatten().filter_map(|x| Some((x["$id"].as_str()?, x))).collect() };
     let (layers, keyframes) = (find("layers"), find("keyframes"));
     let mut line = line_of(&out.swf, root.timeline.0)?;
-    let model = like(dir, &out.swf, record, root, &line);
     let classes = native_frames::classes_of(dir)?;
+    let model = like(&out.swf, record, root, &line, &classes);
     let main = class_of(&out.swf, root.timeline.0)?.unwrap_or_default();
     let mut taken: BTreeSet<String> = taken.keys().cloned().collect();
     let mut main_text = classes.get(&main).cloned();
     for a in new {
         let (name, id) = (a["name"].as_str().unwrap_or_default(), a["$id"].as_str().unwrap_or_default());
         let mut put = || -> Result<()> {
-            let model = model.as_ref().map_err(|e| anyhow!("{e}"))?;
+            let (model, same) = model.as_ref().map_err(|e| anyhow!("{e}"))?;
             if name.is_empty() || name.contains(['"', '\\']) { bail!("which a label can't be called") }
             if line.labels.values().any(|l| l == name) || all.iter().filter(|o| o["name"] == name).count() > 1 { bail!("whose name another label has") }
             let mine: Vec<&str> = a["layers"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -136,9 +133,10 @@ pub fn add(dir: &Path, swf_bytes: Vec<u8>, record: &Record, root: Option<&Root>,
             let at = model.class.rfind('.').map_or("", |i| &model.class[..=i]);
             let class = (1..).map(|n| format!("{at}{word}_{n}")).map(|c| if c[at.len()..].starts_with(|c: char| c.is_ascii_digit()) { format!("{at}_{}", &c[at.len()..]) } else { c })
                 .find(|c| !classes.contains_key(c) && !taken.contains(c)).unwrap_or_default();
-            let source = native_frames::new_class(dir, &root.entity, (name, id), frames as u32, model.step as u32, &classes[&model.class], &model.class, &class)?;
+            let (of, lost) = native_frames::class_for(dir, &root.entity, (name, id), frames as u32, model.step as u32, &classes, &model.class)?;
+            let (source, whole) = native_frames::new_class(dir, &root.entity, (name, id), frames as u32, model.step as u32, classes.get(&of).map_or(BARE, String::as_str), if of.is_empty() { "Bare" } else { &of }, &class)?;
             let text = main_text.as_ref().ok_or_else(|| anyhow!("the fighter's own class did not read"))?;
-            let label = native_frames::label_code(text, &main, &line.labels, line.frames, name)?;
+            let (label, coded_alike) = native_frames::label_code(text, &main, &line.labels, &model.label, line.frames, name)?;
             let (coded, _) = as3c::into_package(&out.swf, &[source]).map_err(|e| anyhow!("its code does not compile: {e:#}"))?;
             let (coded, _) = as3c::into_package(&coded, &[label]).map_err(|e| anyhow!("its label's code does not compile: {e:#}"))?;
             let mut labels = BTreeMap::new();
@@ -157,7 +155,8 @@ pub fn add(dir: &Path, swf_bytes: Vec<u8>, record: &Record, root: Option<&Root>,
             taken.insert(class);
             line.labels.insert(line.frames, name.to_string());
             line.frames += 1;
-            out.written.push(format!("{} {name}: a label and a clip of its own, {frames} frame(s). it plays when code sends the fighter to it, and its attacks take the values the fighter's attack data has under that name", root.entity));
+            out.written.push(format!("{} {name}: a label and a clip of its own, {frames} frame(s). it plays when code sends the fighter to it, and starts as an attack only with an entry of that name in the fighter's attack data, which its attacks take their values from{}{}{}", root.entity, if *same { String::new() } else { format!(". it is placed as {} is, as the fighter's animations are not all laid out alike", model.label) }, if whole { "" } else { ". its clip starts without the setup the others' code does" }, if coded_alike { "" } else { ". its label runs the code most of the fighter's label frames do, as they do not all run the same" }));
+            if !lost.is_empty() { out.not_written.push(format!("{} {name}: its code uses {}, which the class of its clip has not", root.entity, lost.join(", "))); }
             out.made.insert(id.to_string());
             Ok(())
         };

@@ -256,7 +256,11 @@ pub fn add_label(swf_bytes: &[u8], root: u16, like: &str, depth: u16, label: &st
         }
     }
     let mut model = model.ok_or_else(|| anyhow!("clip {root} has no label {like}"))?;
-    model.get_mut(&depth).ok_or_else(|| anyhow!("clip {root} places nothing at {depth} on {like}"))?.action = swf::PlaceObjectAction::Place(id);
+    let clip = model.get_mut(&depth).ok_or_else(|| anyhow!("clip {root} places nothing at {depth} on {like}"))?;
+    clip.action = swf::PlaceObjectAction::Place(id);
+    // (a number no other placement has: going back to a label keeps the clip on screen where theirs are the same)
+    let used = line.tags.iter().filter_map(|t| match t { swf::Tag::PlaceObject(p) => p.ratio, _ => None }).max().unwrap_or(0);
+    clip.ratio = Some(used.saturating_add(1).max(line.num_frames.max(shown)));
     let (a, b) = ranges[at];
     let head = u16::from_le_bytes([buf.data[a], buf.data[a + 1]]);
     let mut inner = buf.data[if head & 0x3f == 0x3f { a + 6 } else { a + 2 } + 4..b].to_vec();
@@ -590,6 +594,9 @@ mod tests {
         assert_eq!(shown, [vec![(1, 2, 9.0, None), (3, 2, 5.0, held())], vec![(1, 2, 9.0, None), (3, 4, 7.0, held()), (5, 4, 1.0, None)], vec![(1, 2, 9.0, None), (3, 7, 5.0, held())]]);
         let labels = |s: &swf::Sprite| s.tags.iter().filter_map(|t| match t { swf::Tag::FrameLabel(l) => Some(l.label.to_string_lossy(swf::UTF_8)), _ => None }).collect::<Vec<_>>();
         assert_eq!((sprite(6).num_frames, labels(sprite(6))), (3, vec!["one".to_string(), "two".into(), "three".into()]));
+        // (what tells the new clip's placement from the others', which going back to a label goes by)
+        let told: Vec<Option<u16>> = sprite(6).tags.iter().filter_map(|t| match t { swf::Tag::PlaceObject(p) if p.depth == 3 => Some(p.ratio), _ => None }).collect();
+        assert_eq!(told, [None, None, Some(2)]);
         assert_eq!((sprite(7).num_frames, crate::swf_timeline::frames(&sprite(7).tags).len(), labels(sprite(7))), (4, 4, vec!["in".to_string()]));
         assert!(parsed.tags.iter().any(|t| matches!(t, swf::Tag::SymbolClass(l) if l.iter().any(|l| l.id == 7 && l.class_name == "Move"))));
         // a clip's own labels: one moved, one put where another stays, one past its end

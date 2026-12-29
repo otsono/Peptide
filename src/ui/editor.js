@@ -338,7 +338,7 @@
   function edLayerMenu(at){         // the kinds of layer an animation can have
     const say=k=>k.toLowerCase().replace(/_/g, " ").replace(/\b./g, c=>c.toUpperCase());
     const d=TRAIL.data, why=trailKitWhyNot(), trail=d&&!why?[{ label:"Trail", act:()=>trailLayerAdd() }]:[];
-    const pieces=stageOpen()&&edCan("stagePieces"), boxes=pieces?ED_BOXES.concat(["CAMERA_BOX","DEATH_BOX"]):ED_BOXES, points=edCan("points")&&((d&&d.formatKeys||{}).entity||{})["layers/[]/pluginMetadata/com.fraymakers.FraymakersMetadata/pointType"]||[];
+    const pieces=stageOpen()&&edCan("stagePieces"), boxes=pieces?ED_BOXES.concat(["CAMERA_BOX","DEATH_BOX"]):ED_BOXES, points=(pieces||!stageOpen())&&edCan("points")&&((d&&d.formatKeys||{}).entity||{})["layers/[]/pluginMetadata/com.fraymakers.FraymakersMetadata/pointType"]||[];
     ctxOpen(at, [{ title:"New Layer" }, { label:"Picture", act:()=>edLayerAdd("IMAGE") }, { label:"Frame Script", act:()=>edLayerAdd("FRAME_SCRIPT") }, { label:"Label", act:()=>edLayerAdd("LABEL") }].concat(edCan("collisionBody")?[{ label:"Collision Body", act:()=>edLayerAdd("COLLISION_BODY") }]:[]).concat(pieces?[{ label:"Line Segment", act:()=>edLineAdd() }]:[]).concat(trail, points.length?[{ sep:1 }, { title:"Point" }]:[], points.map(k=>({ label:say(k), act:()=>edLayerAdd("POINT", k) })), [{ sep:1 }, { title:"Collision Box" }])
       .concat(boxes.map(k=>({ label:say(k), act:()=>edLayerAdd("COLLISION_BOX", k) }))));
   }

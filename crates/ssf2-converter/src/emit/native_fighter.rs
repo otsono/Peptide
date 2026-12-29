@@ -1500,8 +1500,12 @@ fn item_box_layers(entity: &std::path::Path, key: &str, pieces: &[Piece], size: 
         }
         if ids.is_empty() { continue }
         let layer = id(format!("{tag}::layer"));
-        layers.push(serde_json::json!({ "$id": layer, "defaultAlpha": 0.5, "defaultColor": "0x00ff00", "hidden": false, "locked": false, "name": "customboxa0",
-            "pluginMetadata": { "com.fraymakers.FraymakersMetadata": { "collisionBoxType": "CUSTOM_BOX_A", "index": 0 } }, "type": "COLLISION_BOX", "keyframes": ids }));
+        // (beside a custom box a of the source's own)
+        let on: Vec<&str> = anim["layers"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).collect();
+        let named: std::collections::BTreeSet<&str> = json["layers"].as_array().into_iter().flatten().filter(|l| l["$id"].as_str().is_some_and(|i| on.contains(&i))).filter_map(|l| l["name"].as_str()).collect();
+        let index = (0..).find(|n| !named.contains(format!("customboxa{n}").as_str())).unwrap_or(0);
+        layers.push(serde_json::json!({ "$id": layer, "defaultAlpha": 0.5, "defaultColor": "0x00ff00", "hidden": false, "locked": false, "name": format!("customboxa{index}"),
+            "pluginMetadata": { "com.fraymakers.FraymakersMetadata": { "collisionBoxType": "CUSTOM_BOX_A", "index": index } }, "type": "COLLISION_BOX", "keyframes": ids }));
         added.insert(p.fm_name.clone(), layer);
     }
     if added.is_empty() { return Ok(()) }

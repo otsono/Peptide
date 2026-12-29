@@ -55,7 +55,6 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
     // (and one laid out as an earlier Peptide did has its scripts moved to where they are kept now)
     if let Err(e) = crate::native_project::notes_move(dir) { problems.push(format!("{e:#}")); }
     if let Err(e) = crate::native_project::layout_ensure(dir) { problems.push(format!("{e:#}")); }
-    if crate::native_project::marks_missing(dir) { problems.push("Label and point edits aren't exported: an older version imported this project. Import its package again to edit them.".into()); }
     if let Err(e) = crate::native_project::frame_scripts_ensure(dir) { problems.push(format!("the package's frame code is not on the animations: {e:#}")); }
     // each file the page can be handed as text, with a mark of what it says: taken before anything is read, so a file
     // changed while it is read is one a save asks about
@@ -596,7 +595,7 @@ pub(crate) fn fields(object: &str) -> Vec<(String, String)> {
     let inner = t.strip_prefix('{').and_then(|t| t.strip_suffix('}')).unwrap_or(t);
     split_top(inner).into_iter().filter_map(|pair| {
         let colon = pair.find(':')?;
-        let key = pair[..colon].trim();
+        let key = pair[..colon].trim().trim_matches(['"', '\'']);
         if key.is_empty() || !key.chars().all(|c| c.is_alphanumeric() || c == '_') { return None; }
         let value = pair[colon + 1..].split_whitespace().collect::<Vec<_>>().join(" ");
         Some((key.to_string(), value))

@@ -640,17 +640,28 @@ the home screen's corner. playing the project:
   where only the look differs and the class did not read). what both animations put on one frame alike
   goes there once (`once`). a clip changed on some of its animations alone changes for the rest, and each of
   those is said.
-- **SSF2 labels** -- the import keeps each animation's labels, points and any code that is not its clip's
-  own (`native_marks::keep`, in `source/marks.json`; a project imported without them says so
-  when it is opened, `marks_missing`). publishing compares them (`native_marks::into`): a label
+- **SSF2 points** -- a package has no points, so each is a box (`box_map::name_of`): a grab's hold point the
+  `touchBox` it is imported from, any other a small `customBox` with the point in its middle.
+- **SSF2 labels** -- the import keeps each animation's labels and any code that is not its clip's
+  own (`native_marks::keep`, in `source/marks.json`). publishing compares them (`native_marks::into`): a label
   moved, renamed, added or taken off is changed on the clip frame the animation shows
-  (`clip_write::put_labels`), and a point or code with no place in the package is said.
+  (`clip_write::put_labels`), and code with no place in the package is said.
+- **SSF2 projects from an older Peptide** -- where the import's labels, points or clip frames were not kept,
+  the project's own package is imported again to one side, once, before it is published
+  (`native_project::imported_ensure`). what that import has is taken for the baseline
+  (`native_marks::keep_late`, `box_map::points_from`), so an edit made before then is still an edit. where it can't be
+  imported again, the label and point edits are said not to be in the package.
+- **SSF2 trails to Fraymakers** -- Convert to Fraymakers puts the trail kit in the project it makes, with the list, the
+  defaults, the styles and the textures (`plugins::trails_converted`). a move is matched by the label and clip
+  frames each side's `conversion_stats.json` has for it, so a move the conversion parts goes on each part that has a box of the
+  trail's kind, and `frames` are counted at the Fraymakers rate.
 - **SSF2 new animations** -- an animation of the fighter's that is none of its imported labels is put in
-  its package (`native_label::add`). another label whose clip's class read, its constructor calling
-  no method of the class but the frames it lists, is the model: the new clip is
-  placed as that one is (`clip_write::add_label`: one frame more at the end of the timeline), its class
-  has that clip's fields and constructor with the new frame scripts (`native_frames::new_class`), and the
-  frame's own code is what every label frame runs, with the new name in it (`native_frames::label_code`).
+  its package (`native_label::add`). another label whose clip's class read is the model: the new clip is
+  placed as most are (`clip_write::add_label`: one frame more at the end of the timeline), its class
+  is after the clip whose fields and methods its frame scripts use (`native_frames::class_for`), the model's where they use none:
+  its fields, its constructor and the methods those and the scripts call, with the new frame scripts
+  (`native_frames::new_class`; a bare constructor where that can't be copied), and the
+  frame's own code is what most label frames run, with the new name in it (`native_frames::label_code`).
   the clip starts empty, and the layers go on it as any new layer goes on a clip (`box_map::Fresh`),
   boxes under the names the package gives their kind.
 - **SSF2 clip lengths** -- before the boxes, pictures and frame code are compared, each clip is made
