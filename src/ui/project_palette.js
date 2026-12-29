@@ -1752,7 +1752,7 @@
     const at=want?JSON.stringify(want):"off"; if(GAMEVIEW.sent===at) return; GAMEVIEW.sent=at; ipcSend("@@game:view:"+at);
   }
   window.onGameView=function(live, grid){ GAMEVIEW.live=!!live; if(live&&grid!==undefined) meltRun(grid); };
-  // DRAFT INTO LIVE. the drawing stays on the stage while the game starts. once the game's picture is under the page, the
+  // DRAFT INTO LIVE. the drawing stays on the stage, blurred, while the game starts. once the game's picture is under the page, the
   // drawing moves onto where the game stands the fighter as it fades (`grid`: where the game's own grid shows, as the app
   // read it from the frame: its middle and floor on the page and how big one of its units is; null fades it where it is)
   function meltTake(){
@@ -1768,7 +1768,7 @@
   const LIVE_STAND={ fm:-30, ssf2:-23 };      // (where Live's first fighter stands, in the game's units from the middle)
   function meltRun(grid){
     const m=GAMEVIEW.melt; if(!m||m.on) return; m.on=true; GAMEVIEW.grid=grid; if(document.hidden){ meltDrop(); return; } let to="none"; if(grid){ const t=meltTo(m.at, grid); m.el.style.transformOrigin=t.origin; to=t.to; }
-    const a=m.el.animate([{ transform:"none", opacity:1 }, { opacity:1, offset:0.35 }, { transform:to, opacity:0 }], { duration:520, easing:"cubic-bezier(.3,.7,.2,1)", fill:"forwards" });
+    const a=m.el.animate([{ transform:"none", opacity:1, filter:"blur(12px)" }, { opacity:1, filter:"blur(0)", offset:0.35 }, { transform:to, opacity:0, filter:"blur(0)" }], { duration:520, easing:"cubic-bezier(.3,.7,.2,1)", fill:"forwards" });
     a.onfinish=a.oncancel=()=>{ if(GAMEVIEW.melt===m) GAMEVIEW.melt=null; m.el.remove(); };
   }
   // and back: the drawing comes from where the game had the fighter
@@ -1907,7 +1907,7 @@
     if(on){ if(c.parentNode!==document.body){ c._home=c.parentNode; document.body.appendChild(c); } c.classList.add("over"); liveLoadPlace(); }
     else if(c._home){ c.classList.remove("over"); c._home.appendChild(c); c._home=null; }
   }
-  function liveLoadPlace(){      // (low in the part of the stage the panels leave, so the drawing stays in view until the game takes over from it)
+  function liveLoadPlace(){      // (low in the part of the stage the panels leave, clear of where the fighter is drawn)
     const c=document.querySelector(".stage-load-card.over"), st=document.querySelector(".tv-stage"); if(!c||!st) return; const r=st.getBoundingClientRect();
     const k=stageClear(); c.style.left=Math.round((r.left+k.l+r.right-k.r)/2)+"px"; c.style.top=Math.round(r.bottom-k.b-52)+"px";
   }
