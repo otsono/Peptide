@@ -411,7 +411,7 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
                 (format!("{from}/{label}"), def, true)
             } else {
                 let name = op["name"].as_str().ok_or("bringing in a clip needs its name")?;
-                (format!("{}/{}", crate::native_project::CLIPS_DIR, crate::native_project::clip_folder(name)), ClipDef::of(name), true)
+                (crate::native_project::clip_home(&defs, name), ClipDef::of(name), true)
             };
             if let Some(key) = op["play"]["key"].as_str() {
                 nested(dir)?;
@@ -459,16 +459,39 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
             let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
             let before: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
             let mut entity = before.clone();
-            let said = animation_op(&mut entity, op)?;
+            let mut said = animation_op(&mut entity, op)?;
             // what is kept by the animation's name goes with it: its entries in the entity's stats scripts, and the trails listed for it
             let (what, name, to) = (op["do"].as_str().unwrap_or(""), op["name"].as_str().unwrap_or("").trim(), op["to"].as_str().unwrap_or("").trim());
             let scripts = content_scripts(&lib, dir);
-            let mut follow: Vec<PathBuf> = ["hitboxStats", "animationStats"].iter().filter_map(|k| entity["id"].as_str().and_then(|id| scripts[*k][id].as_str())).map(|rel| dir.join(rel)).collect();
-            follow.dedup();
-            for script in follow {
+            let mut follow: Vec<(&str, &str)> = ["hitboxStats", "animationStats"].iter().filter_map(|k| Some((*k, scripts[*k][entity["id"].as_str()?].as_str()?))).collect();
+            follow.dedup_by_key(|f| f.1);
+            // (in an SSF2 package only its fighter's labels are named and added to)
+            let ssf2 = crate::native_project::native_of(dir) == crate::native_project::Native::Ssf2;
+            let fighter = crate::native_project::fighter_stats(dir).filter(|f| dir.join(&f.entity) == path);
+            if ssf2 && fighter.is_none() { follow.clear(); }
+            let mine = |e: &Value, n: &str| e["animations"].as_array().into_iter().flatten().find(|a| a["name"] == n).and_then(|a| a["$id"].as_str().map(str::to_string));
+            for (role, rel) in follow {
+                let script = dir.join(rel);
                 let Ok(text) = std::fs::read_to_string(&script) else { continue };
-                if let Some(changed) = keyed_field(&text, what, name, to) { plan.write(&script, changed); }
+                if what == "new" {
+                    // (an attack in SSF2 is a label with an entry, so an empty one would make it that)
+                    if !ssf2 && role == "animationStats" && top_field(&text, name).is_none() { if let Some(t) = field_added(&text, name, ": {}") { plan.write(&script, t); } }
+                    continue
+                }
+                let Some(key) = entry_key(&text, name, fighter.as_ref()) else { continue };
+                if what != "delete" && entry_key(&text, to, fighter.as_ref()).is_some() { said.push_str(&format!(". {} already has {to}, which was kept", name_of(&script))); continue }
+                let shared = others_read(&scripts, &lib, role, entity["id"].as_str().unwrap_or_default(), rel);
+                // (an imported animation taken out stays in the package, and so does what is stated for it)
+                let label = fighter.as_ref().filter(|_| what == "delete").and_then(|f| f.labels.get(&mine(&before, name)?));
+                let changed = match (what, label) {
+                    ("delete", Some(label)) => (label != name && top_field(&text, label).is_none()).then(|| keyed_field(&text, "rename", &key, label)).flatten(),
+                    ("delete", None) if shared => None,
+                    ("rename", _) if shared => keyed_field(&text, "duplicate", &key, to),
+                    _ => keyed_field(&text, what, &key, to),
+                };
+                if let Some(changed) = changed { plan.write(&script, changed); }
             }
+            if what == "duplicate" { if let Some(f) = &fighter { copied_from(f, &before, &mut entity, &[(name.to_string(), to.to_string())]); } }
             if what == "rename" {
                 if let Some((lister, text)) = trail_scripts(&lib).2 {
                     // (the comments are not in what was read: the file is changed as it stands)
@@ -574,31 +597,36 @@ fn animations_across(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String,
     }
     let end = there["animations"].as_array().map_or(0, Vec::len);
     animations_copied(&before, &mut there, &pairs, end)?;
+    let fighter = crate::native_project::fighter_stats(dir);
+    let (from_fighter, to_fighter) = (fighter.as_ref().filter(|f| dir.join(&f.entity) == path), fighter.as_ref().filter(|f| dir.join(&f.entity) == into));
+    if let (Some(f), true) = (from_fighter, to_fighter.is_some()) { copied_from(f, &before, &mut there, &pairs); }
 
     // the entries kept under their names in the stats scripts
     let scripts = content_scripts(&lib, dir);
     let of = |role: &str, e: &Value| e["id"].as_str().and_then(|id| scripts[role][id].as_str()).map(|rel| dir.join(rel));
     let mut texts: BTreeMap<PathBuf, (String, String)> = BTreeMap::new();
-    let (mut done, mut left): (Vec<PathBuf>, Vec<&str>) = (Vec::new(), Vec::new());
+    let (mut done, mut left, mut kept): (Vec<PathBuf>, Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new(), Vec::new());
     for (role, called) in [("hitboxStats", "hitbox stats"), ("animationStats", "animation stats")] {
         let Some(from) = of(role, &before).filter(|p| !done.contains(p)) else { continue };
         done.push(from.clone());
         let to = of(role, &there);
         for p in std::iter::once(&from).chain(&to) { if !texts.contains_key(p) { let t = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", name_of(p)))?; texts.insert(p.clone(), (t.clone(), t)); } }
         // (a script other entities read too keeps its entries)
-        let shared = scripts[role].as_object().is_some_and(|m| m.values().filter(|v| v.as_str().is_some_and(|rel| dir.join(rel) == from)).count() > 1);
+        let shared = before["id"].as_str().is_some_and(|id| scripts[role][id].as_str().is_some_and(|rel| others_read(&scripts, &lib, role, id, rel)));
         for (name, new) in &pairs {
             let source = &texts[&from].1;
-            let Some((_, ke, ve, _)) = top_field(source, name) else { continue };
+            let Some(key) = entry_key(source, name, from_fighter) else { continue };
+            let Some((_, ke, ve, _)) = top_field(source, &key) else { continue };
             let entry = source[ke..ve].to_string();
             let put = match &to {
                 Some(p) if *p == from && name == new => continue,
-                Some(p) => top_field(&texts[p].1, new).is_none().then(|| field_added(&texts[p].1, new, &entry)).flatten().map(|t| (p.clone(), t)),
+                Some(p) if entry_key(&texts[p].1, new, to_fighter).is_some() => { if !kept.contains(&new.as_str()) { kept.push(new); } continue }
+                Some(p) => field_added(&texts[p].1, new, &entry).map(|t| (p.clone(), t)),
                 None => None,
             };
             let Some((p, t)) = put else { if !left.contains(&called) { left.push(called); } continue };
             if let Some(held) = texts.get_mut(&p) { held.1 = t; }
-            if moved && !shared { if let Some(held) = texts.get_mut(&from) { if let Some(t) = keyed_field(&held.1, "delete", name, "") { held.1 = t; } } }
+            if moved && !shared { if let Some(held) = texts.get_mut(&from) { if let Some(t) = keyed_field(&held.1, "delete", &key, "") { held.1 = t; } } }
         }
     }
     for (p, (was, now)) in texts { if was != now { plan.write(p, now); } }
@@ -616,15 +644,44 @@ fn animations_across(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String,
     let renamed: Vec<String> = pairs.iter().filter(|(a, b)| a != b).map(|(a, b)| format!("{a} as {b}")).collect();
     if !renamed.is_empty() { said.push_str(&format!(", {}", renamed.join(", "))); }
     if there["paletteMap"] != before["paletteMap"] { said.push_str(&format!(". {place} uses another palette, so colors may change")); }
+    if !kept.is_empty() { said.push_str(&format!(". {place} kept its own stats for {}", kept.join(", "))); }
     if !left.is_empty() { said.push_str(&format!(". some {} stayed with {}", left.join(" and "), path.file_stem().unwrap_or_default().to_string_lossy())); }
     Ok((said, format!("{} {count} to {place}", if moved { "Move" } else { "Copy" })))
+}
+
+/// a name as the key of an object: quoted where it has to be
+fn key_text(name: &str) -> String {
+    if name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { name.to_string() } else { json!(name).to_string() }
+}
+
+/// the name a stats script has an animation's entry under: its own. the scripts of a fighter that keep only its numbers can
+/// have it under the name they are read by
+fn entry_key(text: &str, name: &str, fighter: Option<&crate::native_project::FighterStats>) -> Option<String> {
+    let folded = fighter.filter(|f| !f.whole).map(|_| ssf2_converter::abc_parser::normalize_attack_name(name));
+    std::iter::once(name.to_string()).chain(folded).find(|n| top_field(text, n).is_some())
+}
+
+/// whether another entity of the library reads the stats script `rel` too
+fn others_read(scripts: &Value, lib: &Path, role: &str, id: &str, rel: &str) -> bool {
+    let ids: Vec<&String> = scripts[role].as_object().into_iter().flatten().filter(|(k, v)| *k != id && *v == rel).map(|(k, _)| k).collect();
+    !ids.is_empty() && library_entities(lib).iter().filter_map(|(_, p)| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())).any(|e| ids.iter().any(|i| e["id"] == i.as_str()))
+}
+
+/// each copy of a fighter's animation noted with the label of its package the animation is, where the project's scripts
+/// have only the numbers of its attack: the rest is in the package under that label
+fn copied_from(f: &crate::native_project::FighterStats, from: &Value, to: &mut Value, names: &[(String, String)]) {
+    if f.whole { return }
+    for (name, new) in names {
+        let Some(label) = from["animations"].as_array().into_iter().flatten().find(|a| a["name"] == *name).and_then(|a| f.labels.get(a["$id"].as_str()?)) else { continue };
+        for a in to["animations"].as_array_mut().into_iter().flatten().filter(|a| a["name"] == *new) { a["pluginMetadata"][crate::native_project::NOTES] = json!({ "label": label }); }
+    }
 }
 
 /// a stats script with one more entry at the end of its object: `entry` is what follows the name, colon and all
 pub(super) fn field_added(text: &str, name: &str, entry: &str) -> Option<String> {
     let code = super::save::blank_comments(text);
     let open = code.find('{').filter(|at| code[..*at].trim().is_empty())?;       // (the script is that object, nothing before it)
-    let key = if name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { name.to_string() } else { json!(name).to_string() };
+    let key = key_text(name);
     if bracketed(&code, open)?.trim_matches(['{', '}']).trim().is_empty() {
         // (what an empty one holds is only comments, which stay)
         return Some(format!("{}\n\t{key}{entry}{}{}", &text[..=open], if text[open + 1..].starts_with(['\n', '\r']) { "" } else { "\n" }, &text[open + 1..]));
@@ -734,7 +791,7 @@ fn top_field(text: &str, key: &str) -> Option<(usize, usize, usize, usize)> {
 pub(super) fn keyed_field(text: &str, what: &str, name: &str, to: &str) -> Option<String> {
     let (ks, ke, ve, end) = top_field(text, name)?;
     let quoted = text[ks..ke].starts_with('"') || text[ks..ke].starts_with('\'');
-    let named = |n: &str| if quoted { format!("{}{n}{}", &text[ks..ks + 1], &text[ks..ks + 1]) } else { n.to_string() };
+    let named = |n: &str| if quoted && !n.contains(['"', '\'', '\\']) { format!("{}{n}{}", &text[ks..ks + 1], &text[ks..ks + 1]) } else { key_text(n) };
     match what {
         "rename" => Some(format!("{}{}{}", &text[..ks], named(to), &text[ke..])),
         "duplicate" => {
@@ -831,6 +888,7 @@ pub(super) fn animation_op(entity: &mut Value, op: &Value) -> Result<String, Str
         "new" => {
             let mut one = entity["animations"].as_array().and_then(|a| a.first().cloned()).unwrap_or_else(|| json!({ "pluginMetadata": {} }));
             one["$id"] = json!(fresh("animation")); one["name"] = json!(name); one["layers"] = json!([]);
+            if let Some(m) = one["pluginMetadata"].as_object_mut() { m.remove(crate::native_project::NOTES); }
             if !entity["animations"].is_array() { entity["animations"] = json!([]); }
             entity["animations"].as_array_mut().ok_or("the entity has no list of animations")?.push(one);
             Ok(format!("made {name}"))

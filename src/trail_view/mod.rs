@@ -345,8 +345,9 @@ pub fn clip_nested(fraytools: &Path, folder: &str, sub: &[(u16, u16)]) -> Result
 fn package_clips(dir: &Path) -> Vec<Value> {
     if crate::native_project::native_of(dir) != crate::native_project::Native::Ssf2 { return Vec::new(); }
     let clips = crate::native_project::package_clips(dir).unwrap_or_default();
+    let defs = crate::native_project::clip_defs(dir);
     clips.iter().filter_map(|c| {
-        let path = format!("{}/{}", crate::native_project::CLIPS_DIR, crate::native_project::clip_folder(&c.name));
+        let path = crate::native_project::clip_home(&defs, &c.name);
         (!dir.join(&path).exists()).then(|| json!({ "name": c.name, "path": path, "frames": c.frames }))
     }).collect()
 }
@@ -998,6 +999,14 @@ pub(crate) fn content_scripts(lib: &Path, project: &Path) -> Value {
         for (key, value) in c.as_object().into_iter().flatten() {
             let (Some(role), Some(path)) = (key.strip_suffix("Id"), value.as_str().and_then(|s| by_id.get(s))) else { continue };
             roles.entry(path.clone()).or_insert(json!({ "type": c["type"], "role": role }));
+        }
+    }
+    // (an SSF2 project's own record says which its fighter's are, and its export goes by that)
+    if let Some(f) = crate::native_project::fighter_stats(project) {
+        for (path, by, role) in [(f.hitboxes, &mut hits, "hitboxStats"), (f.attacks, &mut anim_stats, "animationStats")] {
+            let Some(path) = path else { continue };
+            by.insert(f.id.clone(), json!(path));
+            roles.entry(path).or_insert(json!({ "type": "character", "role": role }));
         }
     }
     // the names each script makes at its own top (a frame script of an entity runs among its main script's)

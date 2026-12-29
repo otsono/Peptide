@@ -442,6 +442,19 @@ pub(crate) fn encode_adpcm(samples: &[i16], channels: usize) -> Vec<u8> {
 
 // ─── Bulk extract all sounds from a character ────────────────────────────────
 
+/// each sound's id, and the name of its file: the id, numbered where another's differs from it only in capitals, which most
+/// disks take as one name
+pub fn file_names(sounds: &[SoundEntry]) -> Vec<(String, String)> {
+    let mut had: Vec<(String, String)> = Vec::new();
+    for s in sounds {
+        let id: String = s.name.chars().map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+        let file = had.iter().find(|h| h.0 == id).map(|h| h.1.clone()).unwrap_or_else(|| std::iter::once(id.clone()).chain((2..).map(|n| format!("{id}_{n}")))
+            .find(|f| !had.iter().any(|h| h.1.to_lowercase() == f.to_lowercase())).unwrap_or_default());
+        had.push((id, file));
+    }
+    had
+}
+
 pub fn extract_all_sounds(swf: &swf::Swf, out_dir: &Path, char_id: &str) -> Result<Vec<SoundEntry>> {
     let sounds = parse_sounds(swf);
     if sounds.is_empty() {
@@ -454,12 +467,7 @@ pub fn extract_all_sounds(swf: &swf::Swf, out_dir: &Path, char_id: &str) -> Resu
     let mut ok = 0usize;
     let mut skip = 0usize;
 
-    for entry in &sounds {
-        // Sanitize name for filesystem
-        let safe_name: String = entry.name.chars()
-            .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
-            .collect();
-
+    for (entry, (_, safe_name)) in sounds.iter().zip(file_names(&sounds)) {
         let out_path = out_dir.join(format!("{}.wav", safe_name));
 
         if out_path.exists() {
@@ -759,6 +767,13 @@ mod tests {
 
     fn sound(fmt: u8, stereo: bool, bits16: bool, sample_count: u32, data: Vec<u8>) -> SoundEntry {
         SoundEntry { char_id: 1, name: "test".into(), fmt, sample_rate: 22050, bits16, stereo, sample_count, data }
+    }
+
+    #[test]
+    fn sounds_named_alike_but_for_capitals_each_have_a_file() {
+        let named: Vec<SoundEntry> = ["hit", "Hit", "hit", "hop"].iter().map(|n| SoundEntry { name: n.to_string(), ..sound(0, false, true, 0, vec![]) }).collect();
+        let want = [("hit", "hit"), ("Hit", "Hit_2"), ("hit", "hit"), ("hop", "hop")].map(|(a, b)| (a.to_string(), b.to_string()));
+        assert_eq!(file_names(&named), want);
     }
 
     /// bits written most significant first, the way an ADPCM sound is laid out

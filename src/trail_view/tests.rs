@@ -406,6 +406,40 @@ fn animations_pasted_where_they_are_or_cannot_go() {
 }
 
 #[test]
+fn stats_already_under_a_name_are_kept() {
+    let (dir, project) = two_with_stats("kept-stats");
+    let script = |file: &str| std::fs::read_to_string(dir.join(format!("library/scripts/{file}.hx"))).unwrap();
+    let put = |file: &str, text: &str| std::fs::write(dir.join(format!("library/scripts/{file}.hx")), text).unwrap();
+    let op = |entity: &str, what: &str, name: &str, to: &str| library_op(&project, &json!({ "op": "animation", "entity": entity, "do": what, "name": name, "to": to })).unwrap();
+    // an entry of the new name stays as it is, and so does the one it would have come from
+    let hits = "{\n\tjab: { hitbox0: { damage: 4 } },\n\tpoke: { hitbox0: { damage: 9 } }\n}\n";
+    put("heroHitboxStats", hits);
+    for what in ["duplicate", "rename"] {
+        let said = op("Hero", what, "jab", "poke");
+        assert!(said.contains("heroHitboxStats.hx already has poke, which was kept"), "{said}");
+        assert_eq!(script("heroHitboxStats"), hits);
+        library_op(&project, &json!({ "op": "undo", "stamp": super::staged::trash_list(&dir)[0]["stamp"] })).unwrap();
+    }
+    put("shotHitboxStats", "{\n\tjab: { hitbox0: { damage: 1 } }\n}\n");
+    let said = library_op(&project, &json!({ "op": "animations", "entity": "Hero", "names": ["jab"], "into": "Shot" })).unwrap();
+    assert!(said.contains("Shot kept its own stats for jab") && !said.contains("stayed with"), "{said}");
+    assert_eq!(script("shotHitboxStats"), "{\n\tjab: { hitbox0: { damage: 1 } }\n}\n");
+    // a name that is no plain word is quoted, in an entry that was not
+    op("Hero", "duplicate", "idle", "idle two");
+    assert!(script("heroAnimationStats").contains("\"idle two\": { endType: 2 }"), "{}", script("heroAnimationStats"));
+    // a new animation has an entry in the animation stats, and none in the hit boxes'
+    op("Hero", "new", "pose", "");
+    assert!(script("heroAnimationStats").contains("pose: {}") && !script("heroHitboxStats").contains("pose"));
+    // in a script another entity reads, a renamed one's entry is kept for that one, and a deleted one's stays
+    let manifest = std::fs::read_to_string(dir.join("library/manifest.json")).unwrap();
+    std::fs::write(dir.join("library/manifest.json"), manifest.replace("shotAnimationStats", "heroAnimationStats")).unwrap();
+    op("Hero", "rename", "idle", "rest");
+    op("Hero", "delete", "pose", "");
+    assert!(["idle: {", "rest: {", "pose: {"].iter().all(|k| script("heroAnimationStats").contains(k)), "{}", script("heroAnimationStats"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn animations_are_made_copied_renamed_and_deleted() {
     let mut e = json!({ "animations": [{ "$id": "a", "name": "idle", "layers": ["l"], "pluginMetadata": {} }], "layers": [{ "$id": "l", "keyframes": ["k"], "name": "Image", "type": "IMAGE" }],
         "keyframes": [{ "$id": "k", "length": 4, "symbol": "s" }], "symbols": [{ "$id": "s", "x": 3 }] });

@@ -335,6 +335,23 @@ pub fn fighter_entity(dir: &Path) -> Option<String> {
     Some(moved_entities(dir).remove(was).unwrap_or_else(|| was.to_string()))
 }
 
+/// the scripts that state the attacks and hit boxes of an SSF2 project's fighter (paths within the project), the ids of
+/// the animations it was imported with and the label each was, and whether the scripts keep all the package states
+pub struct FighterStats { pub entity: String, pub id: String, pub attacks: Option<String>, pub hitboxes: Option<String>, pub labels: std::collections::HashMap<String, String>, pub whole: bool }
+
+pub fn fighter_stats(dir: &Path) -> Option<FighterStats> {
+    let entity = fighter_entity(dir)?;
+    let t = ProjectTag::load(dir);
+    if t.native() != Native::Ssf2 { return None }
+    let id = serde_json::from_str::<Value>(&std::fs::read_to_string(crate::places::at(dir, &entity)).ok()?).ok()?["id"].as_str()?.to_string();
+    let declared = t["declared"].as_object()?;
+    let fighter = declared.keys().find(|k| declared.len() == 1 || k.eq_ignore_ascii_case(&id))?.clone();
+    let files = scripts_by_guid(dir);
+    let at = |part: &str| declared[&fighter][part].as_str().and_then(|g| files.get(g)).map(|f| f.strip_prefix(dir).unwrap_or(f).to_string_lossy().replace('\\', "/"));
+    let labels = t["labels"]["ids"].as_object().into_iter().flatten().filter_map(|(i, l)| Some((i.clone(), l.as_str()?.to_string()))).collect();
+    Some(FighterStats { entity, id, attacks: at("attacks"), hitboxes: at("hitboxes"), labels, whole: declared[&fighter]["whole"] == true })
+}
+
 /// the fighter's own timeline, and each of its labels whose animation the project has renamed (the
 /// label as imported, to the animation's name now)
 fn label_renames(project_dir: &Path) -> (Option<u16>, std::collections::BTreeMap<String, String>) {
@@ -743,6 +760,16 @@ fn copy_tree(from: &Path, to: &Path, skip: &dyn Fn(&Path) -> bool) -> Result<()>
     Ok(())
 }
 
+/// `name`, or the first of `name-2`, `name-3`... not taken yet, capitals aside: most disks take two names that
+/// differ only by them as one
+fn apart(taken: &mut std::collections::HashSet<String>, name: &str) -> String {
+    std::iter::once(name.to_string()).chain((2..).map(|n| format!("{name}-{n}")))
+        .find(|n| taken.insert(n.replace('-', "_").to_lowercase())).unwrap_or_default()
+}
+
+/// the class a script's record names (`hero-2` is `hero`, where a class whose name differs only in capitals has the plain name)
+fn class_in(key: &str) -> &str { key.split('-').next().unwrap_or(key) }
+
 fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
@@ -1022,6 +1049,135 @@ fn said_names(project_dir: &Path, kept: bool) -> Result<std::collections::BTreeM
     Ok(out)
 }
 
+/// the class that hands the game the fighter, of these (each one's name and text): its name, its method named for the
+/// fighter that returns what the package states for it, and the values that method states
+fn bundle_in(texts: impl Iterator<Item = (String, String)>, fighter: &str) -> Option<(String, String, Vec<as3c::literal::Stated>)> {
+    let bundle = format!("get{fighter}").to_lowercase();
+    texts.filter(|(_, text)| text.contains("cData")).find_map(|(class, text)| {
+        let said: Vec<as3c::literal::Stated> = as3c::literal::stated(&text).into_iter().filter(|s| s.method.to_lowercase() == bundle).collect();
+        let method = said.iter().find(|s| s.var.is_none() && s.value.get("cData").is_some())?.method.clone();
+        Some((class, method, said))
+    })
+}
+
+/// an attack put in a package whose project's scripts keep only the numbers of its fighter's: its name, the label it was
+/// copied or renamed from, what the scripts state for it, and whether it takes that label's place
+struct NewAttack { name: String, label: Option<String>, stated: Option<ssf2_converter::abc_parser::AttackData>, instead: bool }
+
+/// the attacks the package needs beside its own: those the scripts have more, and those of the fighter's animations that
+/// were renamed or copied and that the scripts never showed
+fn attacks_wanted(dir: &Path, entities: &[(String, Value)], want: &ssf2_converter::declared::Declared, has: &ssf2_converter::declared::Declared, new: &[String]) -> Vec<NewAttack> {
+    use ssf2_converter::abc_parser::normalize_attack_name as filed;
+    let mut labels: std::collections::BTreeMap<String, String> = Default::default();
+    let mut renamed = std::collections::BTreeSet::new();
+    if let Some(f) = fighter_stats(dir) {
+        for a in entities.iter().filter(|(p, _)| *p == f.entity).flat_map(|(_, e)| e["animations"].as_array().into_iter().flatten()) {
+            let own = a["$id"].as_str().and_then(|i| f.labels.get(i));
+            if let (Some(name), Some(own)) = (a["name"].as_str(), own) { if name != own { renamed.insert(name.to_string()); } }
+            let label = own.cloned().or_else(|| a["pluginMetadata"][NOTES]["label"].as_str().map(str::to_string));
+            if let (Some(name), Some(label)) = (a["name"].as_str(), label) { if name != label { labels.insert(name.to_string(), label); } }
+        }
+    }
+    let mut out: Vec<NewAttack> = new.iter().filter_map(|k| want.attacks.get(k)).map(|a| {
+        let label = labels.get(&a.source).cloned();
+        NewAttack { instead: renamed.contains(&a.source) && label.as_ref().is_some_and(|l| !want.attacks.contains_key(&filed(l))), name: a.source.clone(), label, stated: Some(a.clone()) }
+    }).collect();
+    for (name, label) in labels {
+        if want.attacks.contains_key(&filed(&name)) { continue }
+        // (one the scripts showed and show no more was taken out of them)
+        let stated = want.attacks.get(&filed(&label)).cloned();
+        if stated.is_none() && has.attacks.contains_key(&filed(&label)) { continue }
+        out.push(NewAttack { name, label: Some(label), stated, instead: false });
+    }
+    out
+}
+
+/// the attacks put in the package's own lists of them (the one the game is handed, and the one the fighter's class
+/// returns), each as the package states the one it was copied from with the numbers of the project's scripts: the
+/// package, what was written, and what was not
+fn attacks_added(swf: Vec<u8>, fighter: &str, want: &ssf2_converter::declared::Declared, new: &[NewAttack]) -> Result<(Vec<u8>, Vec<String>, Vec<String>)> {
+    use ssf2_converter::abc_parser::{normalize_attack_name as filed, BOX_INDEX_KEY};
+    use ssf2_converter::model::declare::Value as Said;
+    type Numbers = std::collections::BTreeMap<String, f64>;
+    let texts = crate::native_frames::class_texts(&swf)?;
+    let bundle = bundle_in(texts.iter().map(|(c, t)| (c.clone(), t.clone())), fighter);
+    // (the list a method returns, or a part of what it returns: the object in place, with what it is a part of, or the variable's)
+    let list = |said: &[as3c::literal::Stated], method: &str, part: Option<&str>| -> Option<((usize, usize), Said, Option<Said>)> {
+        let returned = said.iter().find(|s| s.method == method && s.var.is_none())?;
+        let v = match part { Some(p) => returned.value.get(p)?, None => &returned.value };
+        match v {
+            Said::Class(var) => said.iter().rfind(|s| s.method == method && s.var.as_deref() == Some(var.as_str())).filter(|s| matches!(s.value, Said::Obj(_))).map(|s| (s.at, said_once(&s.value), None)),
+            Said::Obj(_) => Some((returned.at, said_once(v), part.map(|_| returned.value.clone()))),
+            _ => None,
+        }
+    };
+    let mut sites = Vec::new();
+    if let Some((main, method, said)) = &bundle {
+        sites.extend(list(said, method, Some("aData")).map(|s| (main.clone(), s)));
+        let stats = said.iter().find(|s| s.var.is_none()).and_then(|s| match s.value.get("cData")? { Said::Class(var) => said.iter().rfind(|s| s.var.as_deref() == Some(var.as_str())).map(|s| &s.value), v => Some(v) });
+        if let Some((own, text)) = stats.and_then(|v| v.get("classAPI")?.class()).filter(|c| c != main).and_then(|c| texts.get_key_value(c)) {
+            sites.extend(list(&as3c::literal::stated(text), "getAttackStats", None).map(|s| (own.clone(), s)));
+        }
+    }
+    let refused = |why: &str| new.iter().filter(|a| a.stated.is_some()).map(|a| format!("{fighter} {}: its attack data is not in the package, {why}", a.name)).collect::<Vec<_>>();
+    if sites.is_empty() { return Ok((swf, vec![], refused("whose code works its attacks out"))) }
+    let put = |fields: &mut Vec<(String, Said)>, key: &str, v: Said| match fields.iter_mut().find(|(k, _)| k == key) { Some((_, was)) => *was = v, None => fields.push((key.to_string(), v)) };
+    // (the numbers over the package's own: one the scripts have no more goes, a flag stays one)
+    let over = |fields: &mut Vec<(String, Said)>, now: &Numbers, was: Option<&Numbers>| {
+        fields.retain(|(k, _)| k == BOX_INDEX_KEY || now.contains_key(k) || was.is_none_or(|w| !w.contains_key(k)));
+        for (k, n) in now.iter().filter(|(k, _)| *k != BOX_INDEX_KEY) {
+            let flag = matches!(fields.iter().find(|(f, _)| f == k), Some((_, Said::Bool(_)))) && (*n == 0.0 || *n == 1.0);
+            put(fields, k, if flag { Said::Bool(*n == 1.0) } else { Said::Num(*n) });
+        }
+    };
+    let entry = |list: &Said, a: &NewAttack| -> Option<Said> {
+        let from = list.get(&a.name).or_else(|| list.get(a.label.as_deref()?));
+        if from.is_none() && a.stated.is_none() { return None }
+        let mut fields = from.map(|v| v.entries().to_vec()).unwrap_or_default();
+        if let Some(stated) = &a.stated {
+            let was = a.label.as_deref().and_then(|l| want.attacks.get(&filed(l)));
+            over(&mut fields, &stated.stats, was.map(|w| &w.stats));
+            let mut boxes = fields.iter().find(|(k, _)| k == "attackBoxes").map(|(_, v)| v.entries().to_vec()).unwrap_or_default();
+            let index = |b: &Numbers| b.get(BOX_INDEX_KEY).map(|n| *n as u32);
+            let called = |n: u32| if n == 0 { "attackBox".to_string() } else { format!("attackBox{}", n + 1) };
+            let gone: Vec<String> = was.into_iter().flat_map(|w| &w.hitboxes).filter_map(index).filter(|n| !stated.hitboxes.iter().any(|b| index(b) == Some(*n))).map(called).collect();
+            boxes.retain(|(k, _)| !gone.contains(k));
+            for b in &stated.hitboxes {
+                let Some(n) = index(b) else { continue };
+                let mut one = boxes.iter().find(|(k, _)| *k == called(n)).map(|(_, v)| v.entries().to_vec()).unwrap_or_default();
+                over(&mut one, b, was.and_then(|w| w.hitboxes.iter().find(|h| index(h) == Some(n))));
+                put(&mut boxes, &called(n), Said::Obj(one));
+            }
+            if !boxes.is_empty() { put(&mut fields, "attackBoxes", Said::Obj(boxes)); }
+        }
+        Some(Said::Obj(fields))
+    };
+    let (mut sources, mut done) = (Vec::new(), std::collections::BTreeSet::new());
+    for (class, (at, list, within)) in sites {
+        let mut all = list.entries().to_vec();
+        for a in new {
+            let Some(v) = entry(&list, a).filter(|v| list.get(&a.name) != Some(v)) else { continue };
+            put(&mut all, &a.name, v);
+            if let (true, Some(l)) = (a.instead, &a.label) { all.retain(|(k, _)| k != l); }
+            done.insert(a.name.as_str());
+        }
+        let mut all = Said::Obj(all);
+        if let Some(Said::Obj(mut parts)) = within { put(&mut parts, "aData", all); all = Said::Obj(parts); }
+        let was = &texts[&class];
+        let mut now = was.clone();
+        now.replace_range(at.0..at.1, &as3c::literal::text(&all, 3));
+        if let as3c::Narrowed::Members(text) = as3c::changed_members(was, &now, &ssf2_converter::as3_source::UNREAD).0 { sources.push(as3c::Source { path: format!("{class}.as"), text }); }
+    }
+    if sources.is_empty() { return Ok((swf, vec![], vec![])) }
+    match as3c::into_package(&swf, &sources) {
+        Ok((next, _)) => Ok((next, new.iter().filter(|a| done.contains(a.name.as_str())).map(|a| match &a.label {
+            Some(l) => format!("{fighter} {}: its attack data, as {l}'s with the numbers of its scripts", a.name),
+            None => format!("{fighter} {}: its attack data, the numbers of its scripts", a.name),
+        }).collect(), vec![])),
+        Err(e) => Ok((swf, vec![], refused(&format!("as it does not compile: {e:#}")))),
+    }
+}
+
 /// a fighter's stats scripts made to keep everything its package states for it, texts and lists
 /// with the numbers, and its classes made to name those scripts where they stated the same values
 /// themselves. `Ok(false)`, and nothing changed, for a package that works some of it out in code,
@@ -1031,18 +1187,8 @@ fn said_whole(project_dir: &Path, fighter: &str, numbers: &ssf2_converter::decla
     let mut t = ProjectTag::load(project_dir);
     let files = scripts_by_guid(project_dir);
     let classes = project_dir.join("source/classes");
-    // the class that hands the game the fighter: its method named for the fighter returns the four
-    let bundle = format!("get{fighter}").to_lowercase();
-    let mut found = None;
-    for e in std::fs::read_dir(&classes).into_iter().flatten().flatten() {
-        let Ok(text) = std::fs::read_to_string(e.path()) else { continue };
-        if !text.contains("cData") { continue; }
-        let said: Vec<as3c::literal::Stated> = as3c::literal::stated(&text).into_iter().filter(|s| s.method.to_lowercase() == bundle).collect();
-        let Some(method) = said.iter().find(|s| s.var.is_none() && s.value.get("cData").is_some()).map(|s| s.method.clone()) else { continue };
-        found = Some((e.path().file_stem().unwrap_or_default().to_string_lossy().into_owned(), method, said));
-        break;
-    }
-    let Some((main, method, said)) = found else { return Ok(false) };
+    let texts = std::fs::read_dir(&classes).into_iter().flatten().flatten().filter_map(|e| Some((e.path().file_stem()?.to_string_lossy().into_owned(), std::fs::read_to_string(e.path()).ok()?)));
+    let Some((main, method, said)) = bundle_in(texts, fighter) else { return Ok(false) };
     let returned = &said.iter().find(|s| s.var.is_none()).ok_or_else(|| anyhow!("{main} returns nothing for {fighter}"))?.value;
     // (each of the four is a variable the method gave a stated value, that value in place, or nothing)
     let part = |key: &str| -> Option<Said> {
@@ -1109,7 +1255,7 @@ fn said_whole(project_dir: &Path, fighter: &str, numbers: &ssf2_converter::decla
     // the classes that state these values name the scripts for them: the one that hands them to
     // the game, where it gives each to a variable, and the fighter's own, where a method of the
     // game's own name for one of the four returns it (all of it, or some of what the scripts hold)
-    let own_class = stats.get("classAPI").and_then(|v| v.class()).map(str::to_string);
+    let own_class = stats.get("classAPI").and_then(|v| v.class()).and_then(|own| t["code"].as_object().into_iter().flatten().filter_map(|(_, c)| c.as_str()).find(|c| class_in(c) == own)).map(str::to_string);
     let own_methods = [("getOwnStats", 0), ("getAttackStats", 1), ("getProjectileStats", usize::MAX), ("getItemStats", usize::MAX)];
     for (class, of_main) in [(Some(main.clone()), true), (own_class.filter(|c| *c != main), false)] {
         let Some(class) = class else { continue };
@@ -1442,6 +1588,7 @@ fn import_into(mut opts: ConvertOptions, replace: bool, whole: bool) -> Result<C
             }
         }
         // (a part of the declaration no script was written for is kept as a script of its own, with the other classes)
+        let mut taken = std::collections::HashSet::new();
         for (name, d) in &declared_said {
             let fighter = record.entry(name.clone()).or_insert_with(|| json!({ "projectiles": {} }));
             let mut homeless: Vec<(Vec<&str>, String)> = ["stats", "attacks", "hitboxes"].iter().filter(|part| fighter[**part].is_null()).map(|part| (vec![*part], format!("{name}_{part}"))).collect();
@@ -1450,11 +1597,12 @@ fn import_into(mut opts: ConvertOptions, replace: bool, whole: bool) -> Result<C
             }
             for (path, stem) in homeless {
                 let stem: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+                let stem = apart(&mut taken, &stem);
                 let file = source.join(format!("{stem}.as"));
                 let guid = ssf2_converter::uuid_gen::det_uuid(&format!("declared:{stem}"));
                 std::fs::write(&file, NO_CODE)?;
                 std::fs::write(format!("{}.meta", file.display()), serde_json::to_string_pretty(&json!({
-                    "export": false, "guid": guid, "id": format!("source_{stem}"),
+                    "export": false, "guid": guid, "id": format!("source_{}", stem.replace('-', "_")),
                     "language": crate::native_frames::LANGUAGE, "pluginMetadata": {}, "plugins": [], "tags": ["ssf2"], "version": 1 }))?)?;
                 let mut at = &mut *fighter;
                 for key in path { at = &mut at[key]; }
@@ -1471,11 +1619,13 @@ fn import_into(mut opts: ConvertOptions, replace: bool, whole: bool) -> Result<C
         // the clip frames the animations show, by class: their code is on those frames
         let mut on_frames: std::collections::HashMap<String, std::collections::BTreeSet<u32>> = std::collections::HashMap::new();
         for s in &shown { on_frames.entry(s.class.clone()).or_default().extend(s.frames.iter().copied()); }
+        let mut seen = std::collections::HashSet::new();
         for block in &swf.abc_blocks {
             let Ok(found) = ssf2_converter::as3_source::classes(block) else { continue };
             for class in found {
                 let name: String = class.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
-                if name.is_empty() { continue; }
+                // (of two classes with one name, the first has the script)
+                if name.is_empty() || !seen.insert(class.name.clone()) { continue; }
                 let full = class.name.replace("::", ".");
                 let short = full.rsplit('.').next().unwrap_or(&full).to_string();
                 // (a frame's code the animations show is edited on that frame, so the class goes without it)
@@ -1490,20 +1640,21 @@ fn import_into(mut opts: ConvertOptions, replace: bool, whole: bool) -> Result<C
                 }
                 // the class a fighter or a projectile runs by goes where its translated script was
                 let home = class_at.get(&full).or_else(|| class_at.get(&short)).and_then(|id| placed.get(id)).filter(|(_, guid)| !code.contains_key(guid));
-                let (file, guid) = match home {
-                    Some((file, guid)) => (file.clone(), guid.clone()),
+                let (file, guid, name) = match home {
+                    Some((file, guid)) => (file.clone(), guid.clone(), apart(&mut taken, &name)),
                     None => {
                         // (a class with nothing of its own to edit, as a linked picture's or sound's is, stays in the package as it is)
                         let others = text.matches("function ").count() - usize::from(text.contains(&format!("function {short}(")));
                         let ctor_does = crate::native_frames::method_span(&text, &short).is_some_and(|(_, _, body)| text[body].lines().map(str::trim)
                             .any(|l| !l.is_empty() && !l.starts_with("super(") && !l.starts_with("addFrameScript(")));
                         if others == 0 && !ctor_does { continue; }
+                        let name = apart(&mut taken, &name);
                         let file = source.join(format!("{name}.as"));
                         let guid = ssf2_converter::uuid_gen::det_uuid(&format!("source:{}", class.name));
                         std::fs::write(format!("{}.meta", file.display()), serde_json::to_string_pretty(&json!({
-                            "export": false, "guid": guid, "id": format!("source_{name}"),
+                            "export": false, "guid": guid, "id": format!("source_{}", name.replace('-', "_")),
                             "language": crate::native_frames::LANGUAGE, "pluginMetadata": {}, "plugins": [], "tags": ["ssf2"], "version": 1 }))?)?;
-                        (file, guid)
+                        (file, guid, name)
                     }
                 };
                 std::fs::write(&file, &text)?;
@@ -1766,6 +1917,13 @@ pub fn clip_folder(name: &str) -> String {
     name.chars().map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect()
 }
 
+/// the folder a clip the package exports comes in as: its name's, or a numbered one where another clip has that, capitals aside
+pub fn clip_home(defs: &std::collections::BTreeMap<String, ssf2_converter::clip_frames::ClipDef>, name: &str) -> String {
+    let at = format!("{CLIPS_DIR}/{}", clip_folder(name));
+    std::iter::once(at.clone()).chain((2..).map(|n| format!("{at}_{n}")))
+        .find(|p| defs.get(p).is_some_and(|d| d.root == name && d.path.is_empty()) || !defs.keys().any(|k| k.to_lowercase() == p.to_lowercase())).unwrap_or(at)
+}
+
 /// every clip the project's source package exports by name, and how many frames each has. read
 /// once per package as it is on disk: the library is listed again after every change to it.
 pub fn package_clips(dir: &Path) -> Result<Vec<ssf2_converter::clip_frames::Clip>> {
@@ -1879,7 +2037,7 @@ fn own_code(dir: &Path, own: &[PathBuf], raw: &[u8]) -> Result<(Vec<as3c::Source
         if stats.contains(guid) { continue; }
         let was = class.and_then(|class| std::fs::read_to_string(written.join(format!("{class}.as"))).ok());
         if text.lines().map(str::trim).all(|l| l.is_empty() || l.starts_with("//")) {
-            if let (Some(class), Some(_)) = (class, was) { not.push(format!("{rel}: emptied, but {class} stays in the package")); }
+            if let (Some(class), Some(_)) = (class, was) { not.push(format!("{rel}: emptied, but {} stays in the package", class_in(class))); }
             continue;
         }
         if !said.is_empty() { text = as3c::literal::with_names(&text, &|n| { let v = said.get(n).cloned(); if v.is_some() { named.borrow_mut().insert(n.to_string()); } v }); }
@@ -1910,7 +2068,7 @@ fn own_code(dir: &Path, own: &[PathBuf], raw: &[u8]) -> Result<(Vec<as3c::Source
     // only in their capitals can have one file between them)
     for f in std::fs::read_dir(&written).into_iter().flatten().flatten().map(|e| e.path()) {
         let class = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        if t["code"].is_object() && !held.iter().any(|h| h.eq_ignore_ascii_case(&class)) { not.push(format!("{class}: its script was taken out, but it stays in the package")); }
+        if t["code"].is_object() && !held.iter().any(|h| h.eq_ignore_ascii_case(&class)) { not.push(format!("{}: its script was taken out, but it stays in the package", class_in(&class))); }
     }
     let files = scripts_by_guid(dir);
     for (guid, id) in t["ids"].as_object().into_iter().flatten() {
@@ -2020,7 +2178,11 @@ pub fn layout_ensure(project_dir: &Path) -> Result<()> {
         // each class the project kept, as it reads now, where that class is kept in this layout
         let old = project_dir.join("library/scripts/Source");
         for (guid, class) in now["code"].as_object().into_iter().flatten() {
-            let was = old.join(format!("{}.hx", class.as_str().unwrap_or_default()));
+            let Some(name) = class.as_str().map(class_in) else { continue };
+            let was = old.join(format!("{name}.hx"));
+            // (two classes whose names differ only in capitals can have one file between them: it is the one its id names)
+            let its = format!("source_{name}");
+            if script_id(&was).is_some_and(|id| id != its && id.eq_ignore_ascii_case(&its)) { continue }
             let (Ok(text), Some(to)) = (std::fs::read_to_string(&was), files.get(guid)) else { continue };
             std::fs::write(to, text)?;
             std::fs::remove_file(&was)?;
@@ -2028,8 +2190,10 @@ pub fn layout_ensure(project_dir: &Path) -> Result<()> {
         }
         // (and a script of its own the import knows nothing of: the same script, named as ActionScript is)
         for was in std::fs::read_dir(&old).into_iter().flatten().flatten().map(|e| e.path()).filter(|f| f.extension().is_some_and(|x| x == "hx") && is_as3(f)) {
-            std::fs::rename(&was, was.with_extension("as"))?;
-            std::fs::rename(format!("{}.meta", was.display()), format!("{}.meta", was.with_extension("as").display()))?;
+            let stem = was.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let to = std::iter::once(was.with_extension("as")).chain((2..).map(|n| old.join(format!("{stem}-{n}.as")))).find(|f| !f.exists()).unwrap_or_default();
+            std::fs::rename(&was, &to)?;
+            std::fs::rename(format!("{}.meta", was.display()), format!("{}.meta", to.display()))?;
         }
         t["declared"] = now["declared"].clone();
         t["code"] = now["code"].clone();
@@ -2093,6 +2257,7 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
         let written = std::fs::read_to_string(&report).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| ssf2_converter::declared_write::Written {
             changed: v["changed"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect(),
             not_written: v["not_written"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+            ..Default::default()
         }).unwrap_or_default();
         let played = std::fs::read_to_string(&report).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .and_then(|v| serde_json::from_value(v["played"].clone()).ok()).unwrap_or_default();
@@ -2118,12 +2283,15 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
     let mut written = ssf2_converter::declared_write::Written::default();
     // (what changed, fighter by fighter: each is read back out of its own fighter)
     let mut changed_of: Vec<Vec<String>> = Vec::new();
+    let mut more_attacks = Vec::new();
     let declared = declared_of(dir)?;
     let tag = ProjectTag::load(dir);
     for (fighter, want) in &declared {
         // (one whose scripts keep everything it states is written by its classes, which name them)
         if tag["declared"][fighter]["whole"] == true { changed_of.push(vec![]); continue; }
+        let has = ssf2_converter::declared_write::read_from(&swf, fighter)?;
         let (next, w) = ssf2_converter::declared_write::write_into(&swf, fighter, want)?;
+        more_attacks.push((fighter.clone(), has, w.new_attacks));
         if !w.changed.is_empty() { swf = next; }
         changed_of.push(w.changed.clone());
         written.changed.extend(w.changed);
@@ -2296,6 +2464,17 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
         code.extend(changed.replaced.iter().map(|m| format!("replaced {m}")));
         code.extend(changed.added.iter().map(|m| format!("added {m}")));
         code.extend(changed.classes.iter().map(|c| format!("added class {c}")));
+    }
+    // the attacks a project's scripts have more of than the package, or its animations need (once its own code is in)
+    for (fighter, has, new) in more_attacks {
+        let new = attacks_wanted(dir, &entities, &declared[&fighter], &has, &new);
+        if new.is_empty() { continue }
+        let (next, put, not) = attacks_added(swf, &fighter, &declared[&fighter], &new)?;
+        swf = next;
+        // (a renamed one's old entry went with it)
+        if !put.is_empty() { written.not_written.retain(|l| !new.iter().filter(|a| a.instead).filter_map(|a| a.label.as_deref()).any(|k| l.starts_with(&format!("attacks.{}: ", ssf2_converter::abc_parser::normalize_attack_name(k))))); }
+        media.changed.extend(put);
+        media.not_written.extend(not);
     }
     // what its content is called, where the project renames it (once its own code, which can state it, is in): the one push of the old text in the
     // package's code that the import read it from, found by reading the package as the import does
@@ -3456,6 +3635,48 @@ pub(crate) mod tests {
         assert!(!layers_on(&again.json(MAIN), &came, "IMAGE").is_empty());
     }
 
+    /// a project whose scripts keep only the numbers of its fighter's attacks: a move copied or renamed there has its
+    /// attack in the package, as the one it was made from with the numbers its scripts have
+    #[test]
+    fn a_move_copied_in_a_project_of_numbers_has_its_attack() {
+        let root = Scratch::new("numbers");
+        let package = hero_package(Fighter::hero());
+        let mut opts = ConvertOptions::new(test_content::write(&root.0.join("from"), "hero", &package));
+        opts.output = root.0.join("made");
+        let dir = import_into(opts, true, false).unwrap().project_dir;
+        let project = project_file(&dir).unwrap();
+        let f = fighter_stats(&dir).unwrap();
+        assert!(!f.whole);
+        let (attacks, hits) = (dir.join(f.attacks.unwrap()), dir.join(f.hitboxes.unwrap()));
+        assert_eq!(std::fs::read(for_ssf2(&project).unwrap().path).unwrap(), package);
+        let op = |what: &str, name: &str, to: &str| crate::trail_view::library_op(&project, &json!({ "op": "animation", "entity": "Hero", "do": what, "name": name, "to": to })).unwrap();
+        op("duplicate", "a_down", "spin");
+        op("rename", "a_air", "twirl");
+        op("duplicate", "a_forwardsmash", "slam");
+        op("new", "pose", "");
+        let text = |p: &Path| std::fs::read_to_string(p).unwrap();
+        assert!(["spin", "twirl", "slam"].iter().all(|n| text(&attacks).contains(&format!("{n}: ")) && text(&hits).contains(&format!("{n}: "))) && !text(&hits).contains("a_air: ") && !text(&attacks).contains("pose"), "{}\n{}", text(&attacks), text(&hits));
+        // (the copy hits harder than the one it was made from, and its second box is gone)
+        let said = text(&hits);
+        let at = said.find("spin: ").unwrap();
+        let end = at + said[at..].find("\n\t}").unwrap();
+        let spin: String = said[at..end].replace("damage: 6", "damage: 21").lines().filter(|l| !l.contains("hitbox1")).collect::<Vec<_>>().join("\n");
+        std::fs::write(&hits, format!("{}{}{}", &said[..at], spin.trim_end_matches(','), &said[end..])).unwrap();
+        let built = for_ssf2(&project).unwrap();
+        // (a new animation of nothing is not an attack, and nothing else is left out)
+        assert!(built.not_written().iter().all(|l| l.contains("pose")), "{:?}", built.not_written());
+        assert!(built.media.iter().any(|l| l.contains("hero spin: its attack data")), "{:?}", built.media);
+        let again = Imported::new("hero", std::fs::read(&built.path).unwrap(), &[]).copy("numbers again");
+        let g = fighter_stats(&again.dir).unwrap();
+        let read = |p: &Option<String>| as3c::literal::value(&again.text(p.as_ref().unwrap())).unwrap();
+        let (attacks, hits) = (read(&g.attacks), read(&g.hitboxes));
+        let num = |v: &ssf2_converter::model::declare::Value, at: &[&str]| at.iter().try_fold(v, |v, k| v.get(k)).cloned();
+        use ssf2_converter::model::declare::Value as Said;
+        assert_eq!((num(&hits, &["spin", "hitbox0", "damage"]), num(&hits, &["spin", "hitbox0", "effect_id"]), num(&hits, &["spin", "hitbox1"])), (Some(Said::Num(21.0)), Some(Said::Str("effect_hit1".into())), None));
+        assert_eq!((num(&hits, &["a_down", "hitbox0", "damage"]), num(&attacks, &["slam", "chargetime_max"])), (Some(Said::Num(6.0)), Some(Said::Num(30.0))));
+        assert_eq!((num(&hits, &["twirl", "hitbox0", "damage"]), num(&hits, &["a_air"]), num(&attacks, &["pose"])), (Some(Said::Num(10.0)), None, None));
+    }
+
     fn main_clip(parts: &Parts) -> usize { parts.clips.iter().position(|c| c.class.as_deref() == Some("hero_fighter")).unwrap() }
 
     /// the package's classes as source
@@ -3745,6 +3966,42 @@ pub(crate) mod tests {
             let drawn = parsed.tags.iter().find_map(|t| match t { ssf2_converter::swf::Tag::DefineShape(s) if m["id"] == s.id => Some(s), _ => None }).expect("the shape is still there");
             assert_eq!(matches!(drawn.styles.fill_styles.first(), Some(ssf2_converter::swf::FillStyle::Bitmap { .. })), m["id"] == mark["id"], "{:?}", drawn.styles.fill_styles);
         }
+    }
+
+    /// two classes whose names differ only in their capitals each have a script, and an edit to one goes to that one
+    #[test]
+    fn classes_named_alike_but_for_capitals_each_have_a_script() {
+        let text = |name: &str, n: u32| format!("package {{\n\timport flash.display.MovieClip;\n\n\tpublic dynamic class {name} extends MovieClip {{\n\t\tpublic function {name}() {{\n\t\t\tsuper();\n\t\t}}\n\n\t\tpublic function burst():* {{\n\t\t\ttrace(\"burst {n}\");\n\t\t}}\n\t}}\n}}\n");
+        let package = test_content::fighters_with(&[Fighter::hero()], |_, sources| for (n, name) in [(1, "HeroBurst"), (2, "heroBurst")] { sources.push(test_content::source(name, text(name, n))); });
+        let imported = Imported::new("hero", package, &[]);
+        let made = imported.copy("as it came");
+        let tag = ProjectTag::load(&made.dir);
+        let files = scripts_by_guid(&made.dir);
+        let two: std::collections::BTreeMap<String, String> = tag["code"].as_object().unwrap().iter().filter_map(|(g, c)| c.as_str().filter(|c| c.to_lowercase().starts_with("heroburst")).map(|c| (class_in(c).to_string(), files[g].strip_prefix(&made.dir).unwrap().to_string_lossy().into_owned()))).collect();
+        assert_eq!(two.keys().collect::<Vec<_>>(), ["HeroBurst", "heroBurst"]);
+        assert_eq!(two.values().map(|f| f.to_lowercase()).collect::<std::collections::HashSet<_>>().len(), 2, "{two:?}");
+        for (class, f) in &two { assert!(made.text(f).contains(&format!("class {class} ")), "{f}"); }
+        assert!(std::fs::read(&for_ssf2(&made.project).unwrap().path).unwrap() == imported.package);
+        let was = classes_in(&imported.package);
+        for (class, f) in &two {
+            let mine = imported.copy(&format!("edited {}", two.keys().position(|c| c == class).unwrap()));
+            mine.put(f, mine.text(f).replace("burst ", "changed "));
+            let built = for_ssf2(&mine.project).unwrap();
+            assert!(built.not_written().is_empty(), "{:?}", built.not_written());
+            let now = classes_in(&std::fs::read(&built.path).unwrap());
+            assert_eq!(now.iter().filter(|(c, t)| was.get(*c) != Some(*t)).map(|(c, _)| c).collect::<Vec<_>>(), [class]);
+            // (and taken out, it is the one named)
+            std::fs::remove_file(mine.dir.join(f)).unwrap();
+            let not = for_ssf2(&mine.project).unwrap().not_written();
+            assert!(not.len() == 1 && not[0].contains(&format!(" {class}: ")), "{not:?}");
+        }
+        // names taken, capitals aside, and as an id has them
+        let mut taken = std::collections::HashSet::new();
+        assert_eq!(["a", "A", "a_2", "a"].map(|n| super::apart(&mut taken, n)), ["a", "A-2", "a_2-2", "a-3"]);
+        // a clip's folder, beside one of another's
+        let clip = |name: &str| ssf2_converter::clip_frames::ClipDef::of(name);
+        let home = |defs: &[(&str, &str)], name: &str| clip_home(&defs.iter().map(|(p, n)| (format!("{CLIPS_DIR}/{p}"), clip(n))).collect(), name).trim_start_matches(CLIPS_DIR).to_string();
+        assert_eq!((home(&[], "Arm"), home(&[("Arm", "Arm")], "arm"), home(&[("Arm", "Arm")], "Arm"), home(&[("Arm", "Arm"), ("arm", "arm")], "arm")), ("/Arm".into(), "/arm_2".into(), "/Arm".into(), "/arm".into()));
     }
 
     /// a stage opened in the app is made a stage project, kept in its code or not. kept in its code,

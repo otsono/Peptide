@@ -586,7 +586,8 @@ the home screen's corner. playing the project:
   import wrote (the fighter's `Script.as`, the projectiles', `library/scripts/Source`) count too: the
   import keeps each as it wrote it (`source/classes`), and an edited one is cut to the members
   that read differently (`as3c::changed_members`), so an untouched class leaves the package as it
-  came. `transplant*.rs` in `crates/as3c/tests/suite/` hold this to made-up packages. this runs before the plugins, so they start from the code as edited.
+  came. where two classes' names differ only by capitals, which most disks take as one name, the later one's script and copy are
+  numbered (`name-2.as`), and its text still declares the class by its own name. `transplant*.rs` in `crates/as3c/tests/suite/` hold this to made-up packages. this runs before the plugins, so they start from the code as edited.
 - **SSF2 frame rate** -- a project native to SSF2 is one editor frame to each package frame: the
   conversion's keyframes (two to a source frame) are halved on import (`native_frames::at_package_rate`,
   a keyframe that would come to nothing taking a frame from the one before) and the tag says

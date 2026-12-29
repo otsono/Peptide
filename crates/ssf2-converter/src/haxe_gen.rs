@@ -1442,14 +1442,10 @@ pub fn generate_sound_entries(
 ) -> Result<()> {
     fs::create_dir_all(audio_dir)?;
 
-    for s in sounds {
-        let safe_name: String = s.name.chars()
-            .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
-            .collect();
-        let wav_path = audio_dir.join(format!("{}.wav", safe_name));
-        if !wav_path.exists() { continue; }
+    for (safe_name, file) in crate::sound_extractor::file_names(sounds) {
+        if !audio_dir.join(format!("{file}.wav")).exists() { continue; }
 
-        // content id = filename sans .wav — referenced from CharacterStats
+        // content id = the sound's own name — referenced from CharacterStats
         // voice arrays and from AudioClip.play(self.getResource().getContent(<id>))
         let guid = det_uuid(&format!("{}::sound_meta_{}", char_name, safe_name));
         let meta = serde_json::json!({
@@ -1462,7 +1458,7 @@ pub fn generate_sound_entries(
             "version": 1
         });
         fs::write(
-            audio_dir.join(format!("{}.wav.meta", safe_name)),
+            audio_dir.join(format!("{file}.wav.meta")),
             serde_json::to_string_pretty(&meta)?,
         )?;
     }
