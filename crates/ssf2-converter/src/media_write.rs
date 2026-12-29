@@ -49,10 +49,11 @@ pub struct Media {
     pub repaint: BTreeMap<u16, (image::RgbaImage, (f64, f64))>,
 }
 
-/// the package's SWF with `media` in it, and the shape that paints each new picture
+/// the package's SWF with `media` in it, and what a clip places to show each new picture: the picture
+/// itself, which a costume recolours, as it does not one painted on a shape
 pub fn write(swf_bytes: &[u8], media: &Media) -> Result<(Vec<u8>, BTreeMap<String, u16>)> {
-    let mut shapes = BTreeMap::new();
-    if media.pictures.is_empty() && media.sounds.is_empty() && media.new_sounds.is_empty() && media.new_pictures.is_empty() && media.repaint.is_empty() { return Ok((swf_bytes.to_vec(), shapes)) }
+    let mut placed = BTreeMap::new();
+    if media.pictures.is_empty() && media.sounds.is_empty() && media.new_sounds.is_empty() && media.new_pictures.is_empty() && media.repaint.is_empty() { return Ok((swf_bytes.to_vec(), placed)) }
     let buf = swf::decompress_swf(swf_bytes)?;
     let data = &buf.data;
     let ranges = tag_ranges(data)?;
@@ -61,12 +62,9 @@ pub fn write(swf_bytes: &[u8], media: &Media) -> Result<(Vec<u8>, BTreeMap<Strin
     // (new pictures go before the first clip, so every clip can place them)
     let mut drawn = Vec::new();
     for (key, img) in &media.new_pictures {
-        let (bitmap, shape) = (fresh()?, fresh()?);
-        drawn.extend(tag(DEFINE_BITS_LOSSLESS2, &picture_body(bitmap, img)?));
-        let mut out = Vec::new();
-        swf::write::write_tag(&swf::Tag::DefineShape(Box::new(painting(shape, bitmap, img.width(), img.height()))), buf.header.version(), &mut out).map_err(|e| anyhow!("writing a shape: {e}"))?;
-        drawn.extend(out);
-        shapes.insert(key.clone(), shape);
+        let id = fresh()?;
+        drawn.extend(tag(DEFINE_BITS_LOSSLESS2, &picture_body(id, img)?));
+        placed.insert(key.clone(), id);
     }
     let mut added = Vec::new();
     let mut links = Vec::new();
@@ -127,7 +125,7 @@ pub fn write(swf_bytes: &[u8], media: &Media) -> Result<(Vec<u8>, BTreeMap<Strin
     let header = swf::Header { compression: h.compression(), version: h.version(), stage_size: *h.stage_size(), frame_rate: h.frame_rate(), num_frames: h.num_frames() };
     let mut swf_out = Vec::new();
     swf::write::write_swf_raw_tags(&header, &out, &mut swf_out).map_err(|e| anyhow!("writing the package: {e}"))?;
-    Ok((swf_out, shapes))
+    Ok((swf_out, placed))
 }
 
 /// a shape painting picture `bitmap` (`w` by `h`) at its own size, its top-left at the origin
@@ -241,7 +239,7 @@ mod tests {
         media.sounds.insert(2, Pcm { sample_rate: 44100, channels: 2, samples: vec![5, 6, 7, 8] });
         media.new_sounds.insert("new_sfx".into(), Pcm { sample_rate: 48000, channels: 1, samples: vec![0; 480] });
         media.new_pictures.insert("mine".into(), image::RgbaImage::from_pixel(3, 4, image::Rgba([1, 2, 3, 255])));
-        let (out, shapes) = write(&package(), &media).unwrap();
+        let (out, placed) = write(&package(), &media).unwrap();
         let buf = swf::decompress_swf(&out[..]).unwrap();
         let parsed = swf::parse_swf(&buf).unwrap();
         let sounds = crate::sound_extractor::parse_sounds(&parsed);
@@ -254,10 +252,9 @@ mod tests {
         assert_eq!(by_name["new_sfx"].sample_count, 441);
         let picture = parsed.tags.iter().find_map(|t| match t { swf::Tag::DefineBitsLossless(b) => Some(b), _ => None }).unwrap();
         assert_eq!((picture.id, picture.width, picture.height), (1, 2, 2));
-        // (the new picture, and a shape painting it at its own size)
-        let shape = parsed.tags.iter().find_map(|t| match t { swf::Tag::DefineShape(s) => Some(s), _ => None }).unwrap();
-        assert_eq!(Some(&shape.id), shapes.get("mine"));
-        assert_eq!(shape.shape_bounds.x_max.to_pixels(), 3.0);
+        // (the new picture itself, with no shape made to paint it)
+        assert!(!parsed.tags.iter().any(|t| matches!(t, swf::Tag::DefineShape(_))));
+        assert!(parsed.tags.iter().any(|t| matches!(t, swf::Tag::DefineBitsLossless(b) if (b.width, b.height) == (3, 4) && placed.get("mine") == Some(&b.id))));
     }
 
     #[test]

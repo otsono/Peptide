@@ -13,7 +13,7 @@ pub fn gaps(p: &Project, id: &str) -> Vec<String> {
 }
 
 /// the code on the frames of an animation, by the engine frame (from 0) each starts on
-fn frames(p: &Project, entity: &str, anim: &str) -> Vec<(u64, String)> {
+pub fn frames(p: &Project, entity: &str, anim: &str) -> Vec<(u64, String)> {
     let e = p.json(entity);
     let of = |list: &str, id: &str| e[list].as_array().unwrap().iter().find(|x| x["$id"] == id).unwrap_or_else(|| panic!("no {id} in {list}")).clone();
     let a = e["animations"].as_array().unwrap().iter().find(|a| a["name"] == anim).unwrap_or_else(|| panic!("no {anim}"));

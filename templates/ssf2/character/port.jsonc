@@ -5,21 +5,26 @@
 // (a Fraymakers speed over 0.65, a distance over 1.3), sounds and effects are the game's own.
 //
 // a frame: `anims` play one after another; `loop` names the one to go back to at the end (with
-// `while`, only while that holds); `charge` names the one a smash holds on while it charges;
-// `end` is what runs on the last frame when it does not loop (the default ends the move).
+// `while`, only while that holds); `hold` stays on the last frame; `charge` names the one a smash
+// holds on while it charges; `end` is what runs after the last frame otherwise (the default ends
+// the move). `scripts` are its own, counted from its first frame; `settings` its attack's.
+// `parts` are several of these in one clip, each under the label (`as`) the game or a script goes
+// to: a landing, a pummel, a turn. a part's `stats: false` leaves its boxes the ones the attack
+// has, `attack: false` leaves its attack boxes out.
 // pictures and boxes are drawn at the size SSF2 draws a fighter (the template's over 1.3).
 {
   // the template's CharacterStats in SSF2's names and units: a speed over 0.65, an acceleration
   // over 0.325, a launch speed with a step and a half of gravity put back, a size over 1.3
+  // (a walk and a run start at a share of their top speeds: a dash of 9.5 into a run of 7.5)
   "stats": {
     "width": 22.31, "height": 66.15,
     "weight1": 100, "gravity": 2.46, "max_ySpeed": 14.23, "fastFallSpeed": 21.15,
-    "jumpSpeed": 24.92, "shortHopSpeed": 14.54, "jumpSpeedMidair": 25.69, "max_jump": 2, "jumpStartup": 3,
-    "norm_xSpeed": 5, "max_xSpeed": 14.62, "max_jumpSpeed": 10,
-    "accel_start": 1.54, "accel_start_dash": 7.31, "accel_rate": 0.92, "accel_rate_air": 1.38,
+    "jumpSpeed": 24.92, "shortHopSpeed": 14.54, "jumpSpeedMidair": 25.69, "max_jump": 1, "jumpStartup": 3,
+    "norm_xSpeed": 5, "max_xSpeed": 11.54, "max_jumpSpeed": 10,
+    "accel_start": 0.31, "accel_start_dash": 1.27, "accel_rate": 0.92, "accel_rate_air": 1.38,
     "decel_rate": -1.75, "decel_rate_air": -0.68,
     "roll_speed": 20, "roll_decay": 0.8, "getup_roll_delay": 5,
-    "grabDamage": 1, "hurtFrames": 2, "max_projectile": 1, "holdJump": false, "tetherGrab": false
+    "grabDamage": 1, "hurtFrames": 3, "max_projectile": 1, "holdJump": false, "tetherGrab": false
   },
   // its sounds: what the game plays for it, by the template's own sound files
   "sounds": { "jump": "{{id}}_jump1", "jump_midair": "{{id}}_jump2", "hurt": "{{id}}_hurt1", "hurt2": "{{id}}_hurt2",
@@ -62,24 +67,36 @@
     "crash_attack": {"hitbox0": {"damage": 6, "direction": 35, "power": 83.3, "kbConstant": 29.8, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_kick_m"}},
     "emote": {"hitbox0": {"priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}}
   },
-  "boxes": { "hitbox0": "attackBox", "hitbox1": "attackBox2", "hitbox2": "attackBox3", "hurtbox0": "hitBox", "hurtbox1": "hitBox2", "grabbox0": "grabBox" },
+  "boxes": { "hitbox0": "attackBox", "hitbox1": "attackBox2", "hitbox2": "attackBox3", "hurtbox0": "hitBox", "hurtbox1": "hitBox2", "grabbox0": "grabBox",
+    "grabholdpoint0": "touchBox", "ledgegrabbox0": "hand", "reflectbox0": "reverseBox" },
+  // the clips the game looks up as `<id>_<what>`: the template's menu picture each is drawn from,
+  // how much larger than its size in a match, and where
+  "menu": {
+    "head": { "anim": "hud", "scale": 1.34, "x": 29, "y": 21 },
+    "stock": { "anim": "stock", "scale": 4.3, "x": 6.6, "y": 0 },
+    "charselect": { "anim": "full", "scale": 0.48, "x": 4, "y": -23 },
+    "select": { "anim": "icon", "scale": 1.4, "x": -22, "y": -11 }
+  },
   "frames": [
     { "xframe": "stand", "anims": ["stand"], "loop": "stand" },
     { "xframe": "win", "anims": ["emote"], "loop": "emote" },
     { "xframe": "lose", "anims": ["stand"], "loop": "stand" },
-    { "xframe": "jump", "anims": ["jump_in", "jump_loop", "jump_out", "fall_in", "fall_loop"], "loop": "fall_loop" },
-    { "xframe": "fall", "anims": ["fall_in", "fall_loop"], "loop": "fall_loop" },
+    { "xframe": "jump", "anims": ["jump_in", "jump_loop"], "loop": "jump_loop", "scripts": { "6": "done = true;" } },
+    { "xframe": "fall", "anims": ["jump_out", "fall_in", "fall_loop"], "loop": "fall_loop" },
     { "xframe": "land", "anims": ["land_light"] },
     { "xframe": "heavyland", "anims": ["land_heavy"] },
-    { "xframe": "hurt", "anims": ["hurt_light_middle"], "end": "stop();" },
+    { "xframe": "hurt", "parts": [
+      { "as": "hurt1", "anims": ["hurt_light_low"], "hold": true }, { "as": "hurt2", "anims": ["hurt_light_middle"], "hold": true }, { "as": "hurt3", "anims": ["hurt_light_high"], "hold": true },
+      { "as": "downed", "anims": ["crash_loop"], "hold": true }, { "as": "shock", "anims": ["hurt_light_high"], "hold": true }, { "as": "ball", "anims": ["hurt_thrown"], "hold": true } ] },
     { "xframe": "flying", "anims": ["hurt_heavy"], "loop": "hurt_heavy" },
     { "xframe": "falling", "anims": ["tumble"], "loop": "tumble" },
     { "xframe": "helpless", "anims": ["fall_special"], "loop": "fall_special" },
-    { "xframe": "stunned", "anims": ["hurt_light_high"], "end": "stop();" },
-    { "xframe": "frozen", "anims": ["hurt_light_high"], "end": "stop();" },
+    { "xframe": "stunned", "anims": ["hurt_light_high"], "hold": true },
+    { "xframe": "frozen", "anims": ["hurt_light_high"], "hold": true },
     { "xframe": "dizzy", "anims": ["stand"], "loop": "stand" },
     { "xframe": "sleep", "anims": ["crash_loop"], "loop": "crash_loop" },
-    { "xframe": "crash", "anims": ["crash_bounce", "crash_loop"], "loop": "crash_loop" },
+    { "xframe": "crash", "parts": [
+      { "as": "bounce", "anims": ["crash_bounce"], "end": "self.stancePlayFrame(\"dead\");" }, { "as": "dead", "anims": ["crash_loop"], "hold": true }, { "as": "getup", "anims": ["crash_get_up"] } ] },
     { "xframe": "edgelean", "anims": ["stand"], "loop": "stand" },
     { "xframe": "starko", "anims": ["hurt_heavy"], "loop": "hurt_heavy" },
     { "xframe": "screenko", "anims": ["hurt_heavy"], "loop": "hurt_heavy" },
@@ -87,76 +104,100 @@
     { "xframe": "entrance", "anims": ["intro"] },
     { "xframe": "revival", "anims": ["revival"], "loop": "revival" },
     { "xframe": "walk", "anims": ["walk_loop"], "loop": "walk_loop" },
-    { "xframe": "run", "anims": ["run"], "loop": "run" },
-    { "xframe": "jump_midair", "anims": ["jump_midair", "fall_loop"], "loop": "fall_loop" },
+    { "xframe": "run", "parts": [
+      { "as": "run", "anims": ["run"], "loop": "run" }, { "as": "dash", "anims": ["dash"], "end": "self.stancePlayFrame(\"run\");" }, { "as": "turn", "anims": ["run_turn"], "end": "self.stancePlayFrame(\"run\");" } ] },
+    { "xframe": "jump_midair", "anims": ["jump_midair", "fall_loop"], "loop": "fall_loop", "scripts": { "42": "done = true;" } },
     { "xframe": "skid", "anims": ["skid"] },
-    { "xframe": "a", "anims": ["jab1", "jab2", "jab3"] },
-    { "xframe": "a_forward", "anims": ["dash_attack"] },
-    { "xframe": "a_forward_tilt", "anims": ["tilt_forward"] },
-    { "xframe": "a_forwardsmash", "anims": ["strong_forward_in", "strong_forward_charge", "strong_forward_attack"], "charge": "strong_forward_charge" },
-    { "xframe": "a_up", "anims": ["strong_up_in", "strong_up_charge", "strong_up_attack"], "charge": "strong_up_charge" },
-    { "xframe": "a_up_tilt", "anims": ["tilt_up"] },
-    { "xframe": "a_down", "anims": ["strong_down_in", "strong_down_charge", "strong_down_attack"], "charge": "strong_down_charge" },
-    { "xframe": "b", "anims": ["special_neutral"] },
-    { "xframe": "b_air", "anims": ["special_neutral_air"] },
-    { "xframe": "b_up", "anims": ["special_up"], "end": "self.toHelpless();" },
-    { "xframe": "b_up_air", "anims": ["special_up_air"], "end": "self.toHelpless();" },
-    { "xframe": "b_forward", "anims": ["special_side"] },
-    { "xframe": "b_forward_air", "anims": ["special_side_air"] },
-    { "xframe": "b_down", "anims": ["special_down", "special_down_loop", "special_down_endlag"], "loop": "special_down_loop", "while": "self.getControls().BUTTON2" },
-    { "xframe": "b_down_air", "anims": ["special_down_air", "special_down_air_loop", "special_down_air_endlag"], "loop": "special_down_air_loop", "while": "self.getControls().BUTTON2" },
-    { "xframe": "a_air", "anims": ["aerial_neutral"] },
-    { "xframe": "a_air_up", "anims": ["aerial_up"] },
-    { "xframe": "a_air_forward", "anims": ["aerial_forward"] },
-    { "xframe": "a_air_backward", "anims": ["aerial_back"] },
-    { "xframe": "a_air_down", "anims": ["aerial_down"] },
-    { "xframe": "throw_up", "anims": ["throw_up"] },
-    { "xframe": "throw_forward", "anims": ["throw_forward"] },
-    { "xframe": "throw_down", "anims": ["throw_down"] },
-    { "xframe": "throw_back", "anims": ["throw_back"] },
-    { "xframe": "crouch_attack", "anims": ["tilt_down"] },
-    { "xframe": "grab", "anims": ["grab", "grab_hold"], "loop": "grab_hold" },
+    { "xframe": "a", "settings": { "canFallOff": false }, "parts": [
+      { "as": "jab1", "anims": ["jab1"], "scripts": { "7": "self.jabInto(\"jab2\");" } }, { "as": "jab2", "anims": ["jab2"], "scripts": { "7": "self.jabInto(\"jab3\");" } }, { "as": "jab3", "anims": ["jab3"] } ] },
+    { "xframe": "a_forward", "settings": { "canFallOff": false }, "anims": ["dash_attack"] },
+    { "xframe": "a_forward_tilt", "settings": { "canFallOff": false }, "anims": ["tilt_forward"] },
+    { "xframe": "a_forwardsmash", "settings": { "canFallOff": false }, "anims": ["strong_forward_in", "strong_forward_charge", "strong_forward_attack"], "charge": "strong_forward_charge" },
+    { "xframe": "a_up", "settings": { "canFallOff": false }, "anims": ["strong_up_in", "strong_up_charge", "strong_up_attack"], "charge": "strong_up_charge" },
+    { "xframe": "a_up_tilt", "settings": { "canFallOff": false }, "anims": ["tilt_up"] },
+    { "xframe": "a_down", "settings": { "canFallOff": false }, "anims": ["strong_down_in", "strong_down_charge", "strong_down_attack"], "charge": "strong_down_charge" },
+    { "xframe": "b", "settings": { "canFallOff": false }, "anims": ["special_neutral"] },
+    { "xframe": "b_air", "settings": { "allowControl": true }, "anims": ["special_neutral_air"] },
+    { "xframe": "b_up", "settings": { "resetMovement": true, "isRecoveryMove": true, "cancelWhenAirborne": false }, "anims": ["special_up"], "end": "self.toHelpless();" },
+    { "xframe": "b_up_air", "settings": { "resetMovement": true, "isRecoveryMove": true, "cancelWhenAirborne": false }, "anims": ["special_up_air"], "end": "self.toHelpless();" },
+    { "xframe": "b_forward", "settings": { "cancelWhenAirborne": false, "allowFastFall": false }, "anims": ["special_side"] },
+    { "xframe": "b_forward_air", "settings": { "cancelWhenAirborne": false, "allowFastFall": false }, "anims": ["special_side_air"] },
+    { "xframe": "b_down", "settings": { "cancelWhenAirborne": false, "allowFastFall": false, "linkFrames": true }, "parts": [
+      { "as": "start", "anims": ["special_down"], "end": "self.stancePlayFrame(\"loop\");" },
+      { "as": "loop", "anims": ["special_down_loop"], "loop": "loop", "while": "self.getControls().BUTTON1", "end": "self.stancePlayFrame(\"endlag\");", "scripts": { "0": "xframeLink = \"loop\";" } },
+      { "as": "endlag", "anims": ["special_down_endlag"], "scripts": { "0": "xframeLink = \"endlag\";" } } ] },
+    { "xframe": "b_down_air", "settings": { "cancelWhenAirborne": false, "allowFastFall": false, "linkFrames": true }, "parts": [
+      { "as": "start", "anims": ["special_down_air"], "end": "self.stancePlayFrame(\"loop\");" },
+      { "as": "loop", "anims": ["special_down_air_loop"], "loop": "loop", "while": "self.getControls().BUTTON1", "end": "self.stancePlayFrame(\"endlag\");", "scripts": { "0": "xframeLink = \"loop\";" } },
+      { "as": "endlag", "anims": ["special_down_air_endlag"], "scripts": { "0": "xframeLink = \"endlag\";" } } ] },
+    { "xframe": "a_air", "settings": { "canFallOff": true, "cancelWhenAirborne": true, "allowControl": true }, "parts": [
+      { "as": "aerial_neutral", "anims": ["aerial_neutral"] }, { "as": "continue", "anims": ["aerial_neutral_land"] } ] },
+    { "xframe": "a_air_up", "settings": { "canFallOff": true, "cancelWhenAirborne": true, "allowControl": true }, "parts": [
+      { "as": "aerial_up", "anims": ["aerial_up"] }, { "as": "continue", "anims": ["aerial_up_land"] } ] },
+    { "xframe": "a_air_forward", "settings": { "canFallOff": true, "cancelWhenAirborne": true, "allowControl": true }, "parts": [
+      { "as": "aerial_forward", "anims": ["aerial_forward"] }, { "as": "continue", "anims": ["aerial_forward_land"] } ] },
+    { "xframe": "a_air_backward", "settings": { "canFallOff": true, "cancelWhenAirborne": true, "allowControl": true }, "parts": [
+      { "as": "aerial_back", "anims": ["aerial_back"] }, { "as": "continue", "anims": ["aerial_back_land"] } ] },
+    { "xframe": "a_air_down", "settings": { "air_ease": 0, "canFallOff": true, "cancelWhenAirborne": true, "allowControl": false }, "parts": [
+      { "as": "aerial_down", "anims": ["aerial_down"] }, { "as": "continue", "anims": ["aerial_down_land"] } ] },
+    { "xframe": "throw_up", "settings": { "canFallOff": false }, "anims": ["throw_up"] },
+    { "xframe": "throw_forward", "settings": { "canFallOff": false }, "anims": ["throw_forward"] },
+    { "xframe": "throw_down", "settings": { "canFallOff": false }, "anims": ["throw_down"] },
+    { "xframe": "throw_back", "settings": { "canFallOff": false }, "anims": ["throw_back"] },
+    { "xframe": "crouch_attack", "settings": { "canFallOff": false }, "anims": ["tilt_down"] },
+    { "xframe": "grab", "parts": [
+      { "as": "start", "anims": ["grab"], "scripts": { "0": "xframe = \"grab\";" } }, { "as": "dashgrab", "anims": ["grab"], "scripts": { "0": "xframe = \"grab\";" } },
+      { "as": "grabbed", "anims": ["grab_hold"], "hold": true, "scripts": { "0": "xframe = \"grab\";" } },
+      { "as": "attack", "anims": ["jab1"], "stats": false, "end": "self.stancePlayFrame(\"grabbed\");", "scripts": { "0": "xframe = \"attack\";" } } ] },
     { "xframe": "dodgeroll", "anims": ["roll"] },
     { "xframe": "airdodge", "anims": ["airdash_forward"] },
     { "xframe": "sidestep", "anims": ["spot_dodge"] },
     { "xframe": "hang", "anims": ["ledge_in", "ledge_loop"], "loop": "ledge_loop" },
     { "xframe": "climbup", "anims": ["ledge_climb_in", "ledge_climb"] },
     { "xframe": "rollup", "anims": ["ledge_roll_in", "ledge_roll"] },
-    { "xframe": "ledge_attack", "anims": ["ledge_attack_in", "ledge_attack"] },
+    { "xframe": "ledge_attack", "settings": { "canFallOff": false, "cancelWhenAirborne": false }, "anims": ["ledge_attack_in", "ledge_attack"] },
     { "xframe": "defend", "anims": ["shield_in", "shield_loop"], "loop": "shield_loop" },
     { "xframe": "roll", "anims": ["crash_roll"] },
-    { "xframe": "getup_attack", "anims": ["crash_attack"] },
+    { "xframe": "getup_attack", "settings": { "canFallOff": false }, "anims": ["crash_attack"] },
     { "xframe": "pitfall", "anims": ["crash_loop"], "loop": "crash_loop" },
     { "xframe": "carry", "anims": ["stand"], "loop": "stand" },
     { "xframe": "egg", "anims": ["crash_loop"], "loop": "crash_loop" },
     { "xframe": "star", "anims": ["tumble"], "loop": "tumble" },
     { "xframe": "swim", "anims": ["fall_loop"], "loop": "fall_loop" },
     { "xframe": "ladder", "anims": ["fall_loop"], "loop": "fall_loop" },
-    { "xframe": "wallstick", "anims": ["wall_jump_in"], "end": "stop();" },
+    { "xframe": "wallstick", "anims": ["wall_jump_in"], "hold": true },
     { "xframe": "taunt", "anims": ["emote"] },
-    { "xframe": "special", "anims": ["special_side"] },
+    { "xframe": "special", "settings": { "canUseInAir": true, "cancelWhenAirborne": false, "allowFastFall": false }, "anims": ["special_side"] },
     { "xframe": "tech_ground", "anims": ["tech"] },
     { "xframe": "tech_roll", "anims": ["tech_roll"] },
-    { "xframe": "item_pickup", "anims": ["crouch_in"] },
-    { "xframe": "item_jab", "anims": ["jab1"] },
-    { "xframe": "item_dash", "anims": ["dash_attack"] },
-    { "xframe": "item_tilt", "anims": ["tilt_forward"] },
-    { "xframe": "item_smash", "anims": ["strong_forward_attack"] },
-    { "xframe": "item_homerun", "anims": ["strong_forward_attack"] },
-    { "xframe": "item_fan", "anims": ["jab1"] },
-    { "xframe": "item_shoot", "anims": ["tilt_forward"] },
-    { "xframe": "item_heavyshoot", "anims": ["tilt_forward"] },
-    { "xframe": "item_raise", "anims": ["emote"] },
-    { "xframe": "item_screw", "anims": ["jump_midair"] },
+    { "xframe": "item_pickup", "anims": ["crouch_in"], "scripts": { "2": "self.pickupItem();" } },
+    { "xframe": "item_jab", "settings": { "canFallOff": false }, "anims": ["jab1"] },
+    { "xframe": "item_dash", "settings": { "canFallOff": false }, "anims": ["dash_attack"] },
+    { "xframe": "item_tilt", "settings": { "canFallOff": false }, "anims": ["tilt_forward"] },
+    { "xframe": "item_smash", "settings": { "canFallOff": false }, "anims": ["strong_forward_attack"] },
+    { "xframe": "item_homerun", "settings": { "canFallOff": false }, "anims": ["strong_forward_attack"] },
+    { "xframe": "item_fan", "settings": { "canFallOff": false }, "anims": ["jab1"] },
+    { "xframe": "item_shoot", "settings": { "canFallOff": false }, "anims": ["tilt_forward"] },
+    { "xframe": "item_heavyshoot", "settings": { "canFallOff": false }, "anims": ["tilt_forward"] },
+    { "xframe": "item_raise", "settings": { "canFallOff": false }, "anims": ["emote"] },
+    { "xframe": "item_screw", "settings": { "cancelWhenAirborne": false, "allowControl": true, "canUseInAir": true }, "anims": ["jump_midair"] },
     { "xframe": "item_firedash", "anims": ["dash_attack"] },
     { "xframe": "item_bubblebounce", "anims": ["aerial_down"] },
-    { "xframe": "toss", "anims": ["throw_forward"] },
-    { "xframe": "toss_air", "anims": ["aerial_forward"] }
+    { "xframe": "toss", "parts": [
+      { "as": "toss_back", "anims": ["throw_back"], "attack": false, "scripts": { "16": "self.tossItem(158);" } },
+      { "as": "toss_down", "anims": ["throw_down"], "attack": false, "scripts": { "16": "self.tossItem(270);" } },
+      { "as": "toss_up", "anims": ["throw_up"], "attack": false, "scripts": { "16": "self.tossItem(90);" } },
+      { "as": "toss_forward", "anims": ["throw_forward"], "attack": false, "scripts": { "16": "self.tossItem(12);" } } ] },
+    { "xframe": "toss_air", "parts": [
+      { "as": "toss_back", "anims": ["throw_back"], "attack": false, "scripts": { "16": "self.tossItem(158);" } },
+      { "as": "toss_down", "anims": ["throw_down"], "attack": false, "scripts": { "16": "self.tossItem(270);" } },
+      { "as": "toss_up", "anims": ["throw_up"], "attack": false, "scripts": { "16": "self.tossItem(90);" } },
+      { "as": "toss_forward", "anims": ["throw_forward"], "attack": false, "scripts": { "16": "self.tossItem(12);" } } ] }
   ],
 
   // the template's frame scripts, by animation and template frame
   "scripts": {
-    "stand": { "69": "if (SSF2API.random() >= 0.2) gotoAndPlay(\"stand\");", "140": "if (SSF2API.random() >= 0.25) gotoAndPlay(\"stand\");" },
+    "stand": { "69": "if (SSF2API.random() >= 0.2) self.stancePlayFrame(\"stand\");", "140": "if (SSF2API.random() >= 0.25) self.stancePlayFrame(\"stand\");" },
     "dash": { "3": "self.attachEffect(\"global_dust_light\");" },
     "land_light": { "0": "self.playSound(\"itemland2\");" },
     "land_heavy": { "0": "self.playSound(\"itemland2\");" },
@@ -181,7 +222,7 @@
     "jab3": {
       "1": "self.playSound(\"brawl_swing_s\");", "3": "self.refreshAttackID();", "5": "self.playSound(\"brawl_swing_s\");", "7": "self.refreshAttackID();",
       "9": "self.playSound(\"brawl_swing_s\");", "11": "self.refreshAttackID();",
-      "14": "if (self.getControls().BUTTON1) gotoAndPlay(\"jab3\");",
+      "14": "if (self.getControls().BUTTON2) self.stancePlayFrame(\"jab3\");",
       "15": "self.updateAttackBoxStats(1, { damage: 4, direction: 37, power: 59.5, kbConstant: 71.4 }); self.refreshAttackID();",
       "16": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "20": "self.playSound(\"brawl_swing_l\"); self.attachEffect(\"global_dust_heavy\");", "51": "self.setIASA(true);"
     },
@@ -198,31 +239,36 @@
     },
     "strong_up_attack": { "0": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "6": "self.playSound(\"brawl_swing_m\"); self.attachEffect(\"global_dust_cloud\");", "40": "self.setIASA(true);" },
     "strong_down_attack": { "0": "self.playSound(\"brawl_swing_s\");", "6": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "13": "self.playSound(\"brawl_swing_l\");", "16": "self.attachEffect(\"global_dust_cloud\");", "44": "self.setIASA(true);" },
-    "aerial_neutral": { "0": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "3": "self.playSound(\"brawl_swing_s\");", "7": "self.updateAttackBoxStats(1, { damage: 7, power: 29.8 }); self.updateAttackBoxStats(2, { damage: 7, power: 29.8 });", "43": "self.setIASA(true);" },
-    "aerial_forward": { "0": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "43": "self.setIASA(true);" },
-    "aerial_back": { "3": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "48": "self.setIASA(true);" },
-    "aerial_down": { "5": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "8": "self.playSound(\"brawl_swing_l\");", "34": "self.setIASA(true);" },
+    "aerial_neutral": { "0": "self.setLandingLag(false); self.playVoiceSound(1 + int(SSF2API.random() * 4));", "3": "self.playSound(\"brawl_swing_s\");", "4": "self.setLandingLag(true);", "7": "self.updateAttackBoxStats(1, { damage: 7, power: 29.8 }); self.updateAttackBoxStats(2, { damage: 7, power: 29.8 });", "39": "self.setLandingLag(false);", "43": "self.setIASA(true);" },
+    "aerial_forward": { "0": "self.setLandingLag(false); self.playVoiceSound(1 + int(SSF2API.random() * 4));", "2": "self.setLandingLag(true);", "34": "self.setLandingLag(false);", "43": "self.setIASA(true);" },
+    "aerial_back": { "0": "self.setLandingLag(false);", "2": "self.setLandingLag(true);", "3": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "39": "self.setLandingLag(false);", "48": "self.setIASA(true);" },
+    "aerial_down": { "0": "self.setLandingLag(false);", "5": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "8": "self.playSound(\"brawl_swing_l\");", "9": "self.setLandingLag(true); self.updateAttackStats({ air_ease: -1 }); self.setXSpeed(7.69); self.setYSpeed(27.69);", "24": "self.setLandingLag(false);", "34": "self.setIASA(true);" },
     "aerial_up": {
-      "0": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "3": "self.playSound(\"brawl_swing_s\");", "6": "self.playSound(\"brawl_swing_s\"); self.refreshAttackID();",
+      "0": "self.setLandingLag(true); self.playVoiceSound(1 + int(SSF2API.random() * 4));", "3": "self.playSound(\"brawl_swing_s\");", "6": "self.playSound(\"brawl_swing_s\"); self.refreshAttackID();",
       "9": "self.playSound(\"brawl_swing_s\"); self.refreshAttackID();", "12": "self.playSound(\"brawl_swing_s\"); self.refreshAttackID();",
       "15": "self.playSound(\"brawl_swing_s\"); self.refreshAttackID();",
       "18": "self.playSound(\"brawl_swing_s\"); self.updateAttackBoxStats(1, { damage: 5, direction: 80, power: 65.5, kbConstant: 89.3 }); self.refreshAttackID();",
       "35": "self.setIASA(true);"
     },
+    "aerial_neutral_land": { "0": "self.playSound(\"itemland2\");" },
+    "aerial_forward_land": { "0": "self.playSound(\"itemland2\");" },
+    "aerial_back_land": { "0": "self.playSound(\"itemland2\");" },
+    "aerial_up_land": { "0": "self.playSound(\"itemland2\");" },
+    "aerial_down_land": { "0": "self.playSound(\"itemland2\");" },
     "special_neutral": { "6": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "13": "self.playSound(\"brawl_swing_l\");", "14": "self.fireProjectile(\"{{id}}_projectile\", 30.77, -38.46); self.attachEffect(\"global_dust_light\");", "33": "self.setIASA(true);" },
     "special_neutral_air": { "6": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "13": "self.playSound(\"brawl_swing_l\");", "14": "self.fireProjectile(\"{{id}}_projectile\", 30.77, -38.46); self.attachEffect(\"global_dust_light\");", "33": "self.setIASA(true);" },
     "special_up": {
       "0": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "5": "self.resetMovement(); self.setXSpeed(7.69); self.setYSpeed(-32.31); self.playSound(\"brawl_swing_l\");",
-      "8": "self.refreshAttackID(); self.updateAttackBoxStats(1, { power: 119 });", "11": "self.refreshAttackID();",
+      "6": "self.addEventListener(SSF2Event.GROUND_TOUCH, self.toHeavyLand);", "8": "self.refreshAttackID(); self.updateAttackBoxStats(1, { power: 119 });", "11": "self.refreshAttackID();",
       "14": "self.updateAttackBoxStats(1, { damage: 10, direction: 75, power: 89.3, kbConstant: 53.6 }); self.refreshAttackID();"
     },
     "special_up_air": {
       "0": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "5": "self.resetMovement(); self.setXSpeed(7.69); self.setYSpeed(-32.31); self.playSound(\"brawl_swing_l\");",
-      "8": "self.refreshAttackID(); self.updateAttackBoxStats(1, { power: 119 });", "11": "self.refreshAttackID();",
+      "6": "self.addEventListener(SSF2Event.GROUND_TOUCH, self.toHeavyLand);", "8": "self.refreshAttackID(); self.updateAttackBoxStats(1, { power: 119 });", "11": "self.refreshAttackID();",
       "14": "self.updateAttackBoxStats(1, { damage: 10, direction: 75, power: 89.3, kbConstant: 53.6 }); self.refreshAttackID();"
     },
     "special_side": {
-      "4": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "9": "self.setXSpeed(12.31); self.setYSpeed(-23.08);", "10": "self.playSound(\"brawl_swing_s\");",
+      "4": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "9": "self.setXSpeed(12.31); self.setYSpeed(-23.08);", "10": "self.addEventListener(SSF2Event.GROUND_TOUCH, self.toHeavyLand); self.playSound(\"brawl_swing_s\");",
       "13": "self.refreshAttackID();", "14": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");", "17": "self.refreshAttackID();",
       "18": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");", "21": "self.refreshAttackID();", "22": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");",
       "25": "self.refreshAttackID();", "26": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");",
@@ -230,7 +276,7 @@
       "30": "self.playSound(\"brawl_swing_l\");"
     },
     "special_side_air": {
-      "4": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "9": "self.setXSpeed(12.31); self.setYSpeed(-23.08);", "10": "self.playSound(\"brawl_swing_s\");",
+      "4": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "9": "self.setXSpeed(12.31); self.setYSpeed(-23.08);", "10": "self.addEventListener(SSF2Event.GROUND_TOUCH, self.toHeavyLand); self.playSound(\"brawl_swing_s\");",
       "13": "self.refreshAttackID();", "14": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");", "17": "self.refreshAttackID();",
       "18": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");", "21": "self.refreshAttackID();", "22": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");",
       "25": "self.refreshAttackID();", "26": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");",
@@ -239,8 +285,8 @@
     },
     "special_down": { "0": "self.playSound(\"{{id}}_downspecial\");" },
     "special_down_air": { "0": "self.playSound(\"{{id}}_downspecial\");" },
-    "special_down_loop": { "0": "self.attachEffect(\"global_dust_light\");" },
-    "special_down_air_loop": { "0": "self.attachEffect(\"global_dust_light\");" },
+    "special_down_loop": { "0": "self.updateAttackStats({ allowJump: true }); self.attachEffect(\"global_dust_light\");" },
+    "special_down_air_loop": { "0": "self.updateAttackStats({ allowJump: true }); self.attachEffect(\"global_dust_light\");" },
     "grab": { "2": "self.attachEffect(\"global_dust_light\");", "8": "self.playSound(\"grab_swing4\");" },
     "throw_forward": { "16": "self.playSound(\"brawl_swing_l\");" },
     "throw_back": { "16": "self.playSound(\"brawl_swing_l\");" },
@@ -249,7 +295,7 @@
   },
 
   // the projectile its neutral special fires: its animation and box names
-  "projectile": { "anim": "projectileIdle", "boxes": { "hitbox0": "attackBox", "hurtbox0": "hitBox" },
+  "projectile": { "anim": "projectileIdle", "break": "projectileDestroy", "boxes": { "hitbox0": "attackBox", "hurtbox0": "hitBox" },
     // its ProjectileStats and script's launch and lifetime, in SSF2's units
     "stats": { "width": 12.31, "height": 11.54, "time_max": 150, "xspeed": 10.77, "yspeed": -10.77, "gravity": 2.15, "maxgravity": 30.77 },
     "attack": { "attackBox": { "damage": 6, "direction": 80, "power": 77.4, "kbConstant": 35.7, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m" } } }

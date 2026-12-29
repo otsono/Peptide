@@ -37,6 +37,8 @@ pub trait FrayStreamSink {
     fn on_frame(&mut self, _payload: &str) {}
     /// A normal engine line (includes the READY line itself, after `on_ready`).
     fn on_line(&mut self, _raw: &str) {}
+    /// The game is about to end its process, by its own quit or its window's close.
+    fn on_bye(&mut self) {}
     /// The socket closed (engine gone) or a read error ended the stream.
     fn on_eof(&mut self) {}
 }
@@ -55,7 +57,9 @@ pub fn pump_fray_stream(mut reader: BufReader<TcpStream>, sink: &mut impl FraySt
                 if one[0] == b'\n' {
                     let line = String::from_utf8_lossy(&buf).trim_end_matches('\r').to_string();
                     buf.clear();
-                    if line.contains("RESDIAG:") {
+                    if line == "BYE" {
+                        sink.on_bye();
+                    } else if line.contains("RESDIAG:") {
                         sink.on_resdiag(&line);
                     } else if let Some((ch, payload)) = crate::interpreter::channel_payload(&line) {
                         sink.on_channel(ch, payload);

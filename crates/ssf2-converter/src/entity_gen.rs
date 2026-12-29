@@ -515,7 +515,7 @@ pub fn generate_entity(
         let mut anim_image_layer_ids: Vec<String> = Vec::new();
 
         // ── 1. LABEL layer ────────────────────────────────────────────────────
-        // Frame 0 always gets the FM animation name as a label.
+        // Frame 0 gets the FM animation name as a label.
         // Additional SSF2 inner sprite labels are placed at their original frame offsets.
         {
             let layer_id = uuid(char_id, &format!("layer_label_{}", anim_name));
@@ -527,7 +527,9 @@ pub fn generate_entity(
             // name means (the engine goes to the first label it finds): the first frame then goes
             // unnamed (waluigi's dice jumps to its `loop` label, inside its `loop` animation)
             let shadowed = split.labels.iter().any(|(l, f)| *f > 0 && l == anim_name);
-            let mut all_labels: Vec<(u16, String)> = vec![(0, if shadowed { String::new() } else { anim_name.to_string() })];
+            // (kept in SSF2's format: the labels are the clip's own, and no other)
+            let own = || split.labels.iter().find(|(_, f)| *f == 0).map(|(l, _)| l.clone()).unwrap_or_default();
+            let mut all_labels: Vec<(u16, String)> = vec![(0, if crate::kept::on() { own() } else if shadowed { String::new() } else { anim_name.to_string() })];
             for (lbl, frame) in &split.labels {
                 if *frame == 0 { continue; } // don't overwrite the fm_name at frame 0
                 // a label on a frame the terminator trim removed names the end of the move: it
@@ -1201,7 +1203,7 @@ pub fn generate_entity(
                             let parts = parts(f)?;
                             parts.iter().any(|(_, at)| at.iter().zip(&parts[0].1).any(|(a, b)| (a - b).abs() > 1e-9)).then(|| (f, parts.iter().map(|(_, at)| *at).collect()))
                         }).collect();
-                        crate::image_map::seen(crate::image_map::LayerRead { layer: img_layer_id.clone(), frames, held: held_at, merged, stack, nest, pieces, piece_at, via });
+                        crate::image_map::seen(crate::image_map::LayerRead { layer: img_layer_id.clone(), frames, held: held_at, merged, stack, nest, pieces, piece_at, via, ..Default::default() });
                     }
                     // each run of one picture on the layer takes the pivot its tweens fit best: the
                     // registration point (a turn about it) or the picture's corner (a scale about

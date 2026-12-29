@@ -81,6 +81,7 @@ pub fn swf(mut parts: Parts, sources: &[Source]) -> Vec<u8> {
     let api = api();
     parts.code = as3c::compile_beside(&api.classes, sources).unwrap_or_else(|e| panic!("the test package does not compile: {}", e.join("\n")));
     parts.base.insert(0, api.block.clone());
+    parts.painted = true;
     ssf2_converter::package_build::swf(&parts, 10, 30.0).expect("the test package is written")
 }
 

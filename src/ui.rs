@@ -205,6 +205,11 @@ impl Cleanup {
         }
     }
 
+    /// Whether this game is still running: the one of that process, not one launched since.
+    pub fn runs(&mut self, pid: u32) -> bool {
+        self.engine.as_mut().is_some_and(|c| c.id() == pid && matches!(c.try_wait(), Ok(None)))
+    }
+
     /// Kill the engine + remove the throwaway files. Idempotent. The GUI calls this on
     /// window-close because its event loop exits the process (skipping Drop).
     pub fn dispose(&mut self) {

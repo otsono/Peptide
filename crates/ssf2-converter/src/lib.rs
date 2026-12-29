@@ -57,6 +57,7 @@ pub mod layout_write;
 pub mod package_build;
 pub mod progress;
 pub mod image_map;
+pub mod clip_length;
 pub mod declared_write;
 pub mod costume_write;
 pub mod media_write;

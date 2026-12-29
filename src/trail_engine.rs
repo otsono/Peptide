@@ -1025,8 +1025,12 @@ impl LiveGame for Fraymakers {
             told.volume = Some(volume);
         }
         if let Some(tag) = new_tag(&LIVE_TAG, &told.tag) {
-            link.say(&format!("tvTag({})", quoted(&tag)))?;
+            link.say(&format!("tvTag(\"keyboard\", {})", quoted(&tag)))?;
             told.tag = Some(tag);
+        }
+        if let Some(pad) = new_tag(&LIVE_PAD, &told.pad) {
+            link.say(&format!("tvTag(\"pad\", {})", quoted(&pad)))?;
+            told.pad = Some(pad);
         }
         Ok(())
     }
@@ -1798,9 +1802,8 @@ fn live_begin(want: u64, project: &Path, edits: &Value, move_name: &str, selecte
 const LIVE_SCRIPT: &[&str] = &[
     "tvSum = function() { var s = \"\"; for (c in match.getCharacters()) s += c.getAnimation() + \",\" + c.getCurrentFrame() + \",\" + Math.round(c.getX() * 100) / 100 + \",\" + Math.round(c.getY() * 100) / 100 + \",\" + c.getDamage() + \";\"; return s + match.getProjectiles().length; }; 1",
     "tvIn = new haxe.ds.IntMap(); tvFoeIn = new haxe.ds.IntMap(); tvMe = 0; tvFoeM = 0; tvRe = false; tvHeld = false; tvPlay = false; tvClip = []; tvFrom = 0; tvPut = function(c, w) { var f = c.inputFeed; f._pressedControls.buttons = w & (-1 - c.m_heldControls.buttons); f._heldControls.buttons = w; }; 1",
-    "tvNow = function(F) { var w = p0.inputFeed._heldControls.buttons; if (tvPlay) { var c = tvClip[F - tvFrom]; w = c == null ? 0 : c[0]; tvQ = c == null ? 0 : c[1]; tvPut(p0, w); } else { if (tvMe != 0) { w = w | tvMe; tvPut(p0, w); } tvQ = tvFoeM == 128 && F % 50 > 1 ? 0 : tvFoeM; } tvIn.set(F, w); tvFoeIn.set(F, tvQ); }; 1",
+    "tvNow = function(F) { var w = p0.inputFeed._heldControls.buttons; if (tvPlay) { var c = tvClip[F - tvFrom]; w = c == null ? 0 : c[0]; tvQ = c == null ? 0 : c[1]; tvPut(p0, w); } else { tvWearAll(); if (tvMe != 0 && !tvHears) { w = w | tvMe; tvPut(p0, w); } tvQ = tvFoeM == 128 && F % 50 > 1 ? 0 : tvFoeM; } tvIn.set(F, w); tvFoeIn.set(F, tvQ); }; 1",
     "tvKey = function(k, l, down) { var w = __Window.getInstance(); var kind = __Type.createEnum(__EventKind, down ? \"EKeyDown\" : \"EKeyUp\", null); if (l == 1 || l == 2) { var a = new __Event(kind); a.keyCode = k | (l == 1 ? 256 : 512); w.event(a); } var e = new __Event(kind); e.keyCode = k; w.event(e); return 1; }; 1",
-    "match.addEventListener(MatchEvent.TICK_START, function(e) { var F = p0.match.elapsedFrames; if (tvRe) { var w = tvIn.get(F); tvPut(p0, w == null ? 0 : w); tvQ = tvFoeIn.get(F); if (tvQ == null) tvQ = 0; } else tvNow(F); if (p1 != null && p1 != p0) tvPut(p1, tvQ); }, { persistent: true }); 1",
     // a clip: the match saved as it stands, how the two stand in it, and then the controls each frame was given
     "tvHow = function(c) { return \"[\" + [c.getState(), \"\\\"\" + c.getAnimation() + \"\\\"\", c.getCurrentFrame(), c.getX(), c.getY(), c.getXSpeed(), c.getYSpeed(), c.getDamage(), c.isFacingRight()].join(\",\") + \"]\"; }; 1",
     "tvStand = function() { var s = []; for (c in match.getCharacters()) s.push(tvHow(c)); return \"[\" + s.join(\",\") + \"]\"; }; 1",
@@ -1811,14 +1814,27 @@ const LIVE_SCRIPT: &[&str] = &[
     "tvPose = function(a) { var all = match.getCharacters(); for (i in 0...all.length) { var c = all[i]; var t = a[i]; c.toState(t[0], t[1]); c.playFrame(t[2]); c.setX(t[3]); c.setY(t[4]); c.setXSpeed(t[5]); c.setYSpeed(t[6]); c.setDamage(t[7]); if (t[8]) c.faceRight(); else c.faceLeft(); } var m = p0.match; m.flushStates(); m.pushState(); tvFrom = m.elapsedFrames; tvPlay = true; return \"ok\"; }; 1",
     "tvRoll = function() { var m = p0.match; var a = tvSum(); var to = m.elapsedFrames; m.popState(); tvRe = true; var k = 0; while (m.elapsedFrames < to && k < 3000) { m.processTick(); k++; } tvRe = false; return a + \"/\" + k + \"/\" + tvSum(); }; 1",
     "tvStep = function() { var r = tvHeld ? tvRoll() : \"\"; p0.match.pushState(); tvHeld = true; return r; }; tvEnd = function() { var r = tvHeld ? tvRoll() : \"\"; tvHeld = false; return r; }; 1",
-    // the controls the game has saved by name, and one of them given to the fighter's keyboard until it is changed again (the
-    // game's own choice stays the one it remembers). a keyboard is the fighter's from the first key pressed: a key no game uses.
-    // (what the game chose is kept where a new match finds it: the keyboard it was taken from is the game's, not the match's)
+    // the controls the game has saved by name, and one of them given to the fighter's keyboard and one to its controller. each is
+    // the fighter's from its first press, so what is wanted is looked at every frame. (the game gives each player one device: the
+    // second one pressed goes to the other fighter, whose controls are Live's own, and is handed over.) the game's own choice
+    // stays the one it remembers, kept where a new match finds it: the devices are the game's, not the match's
     "tvPr = __Type.resolveClass(\"pxf.input.devices.Profile\"); tvG = __Type.resolveClass(\"pxf.events.GameInputEvent\"); tvAt = [tvG.INPUT_UP, tvG.INPUT_DOWN, tvG.INPUT_LEFT, tvG.INPUT_RIGHT, tvG.INPUT_ATTACK, tvG.INPUT_SPECIAL, tvG.INPUT_ACTION, tvG.INPUT_JUMP, tvG.INPUT_SHIELD1, tvG.INPUT_SHIELD2, tvG.INPUT_GRAB]; 1",
     "tvAt = tvAt.concat([tvG.INPUT_EMOTE, 0, tvG.INPUT_RIGHT_STICK_UP, tvG.INPUT_RIGHT_STICK_DOWN, tvG.INPUT_RIGHT_STICK_LEFT, tvG.INPUT_RIGHT_STICK_RIGHT, tvG.INPUT_DASH, 0, tvG.INPUT_SHORT_HOP, tvG.INPUT_SHIELD_AIR, tvG.INPUT_TILT, tvG.INPUT_STRONG, tvG.INPUT_TAP_JUMP, tvG.INPUT_CROUCH, tvG.INPUT_FULL_HOP]); 1",
-    "tvTags = function() { return [for (n in tvPr.profiles.keys()) tvPr.profiles.get(n).deviceType + \":\" + n].concat([\".\"]).join(\"\\t\"); }; 1",
-    "tvPad = function(n) { var q = tvPr.profiles.get(n.split(\"\\t\").join(\" \")); var s = []; for (k in q.inputMap.keys()) { var m = 0; for (e in q.inputMap.get(k)) { var i = tvAt.indexOf(e); if (i >= 0 && (i != 23 || q.flags & 1 != 0)) m = m | (1 << i); } if (m != 0) s.push(\"\\\"\" + k + \"\\\":\" + m); } return \"{\" + s.join(\",\") + \"}\"; }; 1",
-    "tvTag = function(n) { var l = p0.inputFeed.deviceList; if (l.length == 0) { if (n == \"\" && __loaded.keys == null) return \"\"; tvKey(135, 0, true); tvKey(135, 0, false); l = p0.inputFeed.deviceList; } if (l.length == 0) return \"\"; if (__loaded.keys == null) __loaded.keys = l[0].profile; var q = tvPr.profiles.get(n.split(\"\\t\").join(\" \")); tvPr.applyToDevice(l[0], q == null ? __loaded.keys : q, false); return n; }; 1",
+    // the game keeps one list for each of its two graphics builds: the other one's are offered too, by the name of its build.
+    // the two number a controller's buttons apart: `tvNums[a DirectX number]` is the same button in SDL
+    "tvNums = [17, 18, 19, 20, 12, 10, 13, 14, 15, 16, 6, 7, 8, 9]; tvDx = tvPr.getProfileSaveKey() == \"inputProfilesDx\"; tvNum = function(k, dx) { var i = Std.parseInt(k); return i < 0 ? k : dx ? \"\" + tvNums.indexOf(i) : i < 14 ? \"\" + tvNums[i] : \"\"; }; 1",
+    "tvRest = new haxe.ds.StringMap(); tvTake = function(q, n) { if (q.deviceType == \"pad\") { var m = q.inputMap; var all = [for (k in m.keys()) [tvNum(k, tvDx), m.get(k)]]; for (k in [for (k in m.keys()) k]) m.remove(k); for (a in all) if (a[0] != \"\" && a[0] != \"-1\") m.set(a[0], a[1]); } q.name = n; tvRest.set(n, q); }; 1",
+    "try { var had = __Type.resolveClass(\"pxf.util.SaveData\").getValue(tvDx ? \"inputProfilesSdl\" : \"inputProfilesDx\"); if (had != null) { var o = tvPr.profileSaveJsonToConfig(tvPr.profileReader.fromJson(had, \"\")); for (n in o.keys()) tvTake(tvPr.clone(o.get(n)), n + (tvDx ? \" (SDL)\" : \" (DirectX)\")); } } catch (e:Dynamic) {} 1",
+    "tvFind = function(n) { n = n.split(\"\\t\").join(\" \"); var q = tvPr.profiles.get(n); return q == null ? tvRest.get(n) : q; }; tvTags = function() { return [for (m in [tvPr.profiles, tvRest]) for (n in m.keys()) m.get(n).deviceType + \":\" + n].concat([\".\"]).join(\"\\t\"); }; 1",
+    "tvPad = function(n) { var q = tvFind(n); var s = []; for (k in q.inputMap.keys()) { var m = 0; for (e in q.inputMap.get(k)) { var i = tvAt.indexOf(e); if (i >= 0 && (i != 23 || q.flags & 1 != 0)) m = m | (1 << i); } if (m != 0) s.push(\"\\\"\" + (tvDx ? tvNum(k, false) : k) + \"\\\":\" + m); } return \"{\" + s.join(\",\") + \"}\"; }; 1",
+    "if (__loaded.worn == null) __loaded.worn = []; tvPadTag = null; tvKeyTag = null; tvHears = false; tvWear = function(d, q) { var was = null; for (w in __loaded.worn) if (w[0] == d) was = w; if (q == null) { if (was == null) return; q = was[1]; __loaded.worn.remove(was); } else { if (d.profile.name == q.name) return; if (was == null) __loaded.worn.push([d, d.profile]); } tvPr.applyToDevice(d, q, false); }; 1",
+    // (emptying a player's list switches its devices off, so that comes first)
+    "tvBoth = function() { if (p1 == null || p1 == p0 || p1.inputFeed.deviceList.length == 0) return; var its = p1.inputFeed.deviceList; p1.inputFeed.setDevices([]); p0.inputFeed.setDevices(p0.inputFeed.deviceList.concat(its)); }; 1",
+    // (a controller the game reads itself is left to it, unless a tag is picked: then the two read the same)
+    "tvWearAll = function() { tvBoth(); tvHears = false; for (d in p0.inputFeed.deviceList) if (d.profile != null) { if (d.type == \"pad\") { tvWear(d, tvPadTag); tvHears = tvPadTag == null; } else if (d.type == \"keyboard\") tvWear(d, tvKeyTag); } }; 1",
+    "tvTag = function(kind, n) { var q = tvFind(n); if (kind == \"pad\") tvPadTag = q; else { tvKeyTag = q; if (q != null && [for (d in p0.inputFeed.deviceList) if (d.type == \"keyboard\") d].length == 0) { tvKey(135, 0, true); tvKey(135, 0, false); } } tvWearAll(); return n; }; 1",
+    // (last: a frame may be played between any two lines)
+    "match.addEventListener(MatchEvent.TICK_START, function(e) { var F = p0.match.elapsedFrames; if (tvRe) { var w = tvIn.get(F); tvPut(p0, w == null ? 0 : w); tvQ = tvFoeIn.get(F); if (tvQ == null) tvQ = 0; } else tvNow(F); if (p1 != null && p1 != p0) tvPut(p1, tvQ); }, { persistent: true }); 1",
 ];
 
 /// each hit written down as it lands: who took it and how much (`hits`, beside the log), but for one in frames played again
@@ -1894,10 +1910,50 @@ pub fn live_pause(on: bool) {
 #[cfg(windows)]
 pub fn live_settle() { hold().settle(); }
 
+/// the editor is left: its games are ended, each once nothing uses it, rather than kept for the next Live
+pub fn live_leave() {
+    hold().away = true;
+    UNUSED.notify_all();
+}
+
+/// how long a game nothing uses is kept for the next Live
+const KEPT: Duration = Duration::from_secs(10 * 60);
+/// a game is out of use, or the editor was left
+static UNUSED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// the games nothing uses are ended as their time is up, for as long as the app runs
+fn end_unused() {
+    let mut now = hold();
+    loop {
+        now = match now.next_over(Instant::now()) {
+            None => UNUSED.wait(now).unwrap_or_else(|e| e.into_inner()),
+            Some((_, left)) if !left.is_zero() => UNUSED.wait_timeout(now, left).unwrap_or_else(|e| e.into_inner()).0,
+            Some((dir, _)) => {
+                drop(now);
+                end_if_unused(&dir);
+                hold()
+            }
+        };
+    }
+}
+
+/// (a start asked for meanwhile either has the game already, or waits here for its end and begins another)
+fn end_if_unused(dir: &Path) {
+    let _one = GAME.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        let mut hold = hold();
+        let Some(i) = hold.unused.iter().position(|(d, _)| d == dir) else { return };
+        hold.unused.remove(i);
+        hold.let_go(&[dir.to_path_buf()]);
+    }
+    if let Some(p) = crate::session::live_pairing(dir) { crate::session::end_pairing(&p); }
+}
+
 /// which of the editor's games are in use (by their session's folder, once for each start or loop using it), whether
-/// they are to be held while they are not, and the processes held now
-struct Hold { using: Vec<PathBuf>, want: bool, held: Vec<u32> }
-static HOLD: std::sync::Mutex<Hold> = std::sync::Mutex::new(Hold { using: Vec::new(), want: false, held: Vec::new() });
+/// they are to be held while they are not, and the processes held now. those out of use, since when, and whether the
+/// editor was left
+struct Hold { using: Vec<PathBuf>, want: bool, held: Vec<u32>, unused: Vec<(PathBuf, Instant)>, away: bool }
+static HOLD: std::sync::Mutex<Hold> = std::sync::Mutex::new(Hold { using: Vec::new(), want: false, held: Vec::new(), unused: Vec::new(), away: false });
 fn hold() -> std::sync::MutexGuard<'static, Hold> { HOLD.lock().unwrap_or_else(|e| e.into_inner()) }
 
 impl Hold {
@@ -1905,6 +1961,11 @@ impl Hold {
     fn idle<'a>(&self, all: &'a [PathBuf]) -> Vec<&'a PathBuf> {
         if !self.want && self.using.is_empty() { return Vec::new(); }
         all.iter().filter(|dir| !self.using.contains(dir)).collect()
+    }
+    /// the game to be ended next, and how long it still has
+    fn next_over(&self, now: Instant) -> Option<(PathBuf, Duration)> {
+        self.unused.iter().map(|(dir, since)| (dir.clone(), if self.away { Duration::ZERO } else { KEPT.saturating_sub(now.saturating_duration_since(*since)) }))
+            .min_by_key(|(_, left)| *left)
     }
     fn settle(&mut self) {
         // (only by the app: a start from the command line ends at once, and could never let the game go again)
@@ -1935,8 +1996,9 @@ impl InUse {
     fn new(dir: &Path, cancelled: impl Fn() -> bool) -> InUse {
         let mut hold = hold();
         hold.using.push(dir.to_path_buf());
+        hold.unused.retain(|(d, _)| d != dir);
         // (Live left since this start was asked for: what that asked stands)
-        if !cancelled() { hold.want = false; }
+        if !cancelled() { (hold.want, hold.away) = (false, false); }
         hold.let_go(&[dir.to_path_buf()]);
         InUse(dir.to_path_buf())
     }
@@ -1946,6 +2008,12 @@ impl Drop for InUse {
         let mut hold = hold();
         if let Some(i) = hold.using.iter().position(|d| *d == self.0) { hold.using.remove(i); }
         if hold.want { hold.settle(); }
+        // (only by the app, as with holding: a game started from the command line stays up)
+        if INSTANCE.get().is_none() || hold.using.contains(&self.0) { return; }
+        hold.unused.push((self.0.clone(), Instant::now()));
+        static ENDS: std::sync::Once = std::sync::Once::new();
+        ENDS.call_once(|| { std::thread::spawn(end_unused); });
+        UNUSED.notify_all();
     }
 }
 
@@ -2120,9 +2188,21 @@ mod tests {
     }
 
     #[test]
+    fn a_game_nothing_uses_is_ended_after_its_time_or_at_once_when_the_editor_is_left() {
+        let (start, minute) = (Instant::now(), Duration::from_secs(60));
+        let mut hold = Hold { using: vec![], want: false, held: vec![], unused: vec![], away: false };
+        assert_eq!(hold.next_over(start), None);
+        hold.unused = vec![("a".into(), start + minute), ("b".into(), start)];
+        assert_eq!(hold.next_over(start + 3 * minute), Some(("b".into(), 7 * minute)));
+        assert_eq!(hold.next_over(start + 60 * minute).unwrap().1, Duration::ZERO);
+        hold.away = true;
+        assert_eq!(hold.next_over(start + minute).unwrap().1, Duration::ZERO);
+    }
+
+    #[test]
     fn a_game_is_held_only_while_nothing_uses_it() {
         let all = [PathBuf::from("fm"), PathBuf::from("ssf2")];
-        let mut hold = Hold { using: vec![], want: false, held: vec![] };
+        let mut hold = Hold { using: vec![], want: false, held: vec![], unused: vec![], away: false };
         // nothing asked for: both go on
         assert!(hold.idle(&all).is_empty());
         // Live left: both are held, but not one a start or an ending loop still talks to

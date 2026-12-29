@@ -23,6 +23,9 @@ mod project;
 /// (both suites call their own `common`)
 #[allow(unused_imports)]
 mod common { pub use crate::{air::*, project::*}; }
+#[path = "../../../ssf2-converter/tests/suite/box_stats.rs"]
+#[allow(dead_code, unused_imports)]
+mod box_stats;
 #[path = "../../../ssf2-converter/tests/suite/converted_parses.rs"]
 #[allow(dead_code, unused_imports)]
 mod converted_parses;

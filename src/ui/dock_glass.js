@@ -67,8 +67,8 @@
     if(name==="stage"){ if(typeof stageStartLoop==="function") stageStartLoop(); if(typeof STAGE!=="undefined" && !STAGE.loaded) stageStatus(""); }
     else if(name!=="stage" && typeof stageStopLoop==="function"){ stageStopLoop(); }
     if(name==="trail"){ if(TRAIL.data) trailDraw(); else trailStatus(""); if(TRAIL.liveOn&&TRAIL.livePaused){ TRAIL.livePaused=false; trailLiveGo(); } }
-    // leaving the trail screen holds Live's game still where it is until the editor is back
-    else { try { if(TRAIL.liveOn&&!TRAIL.livePaused){ TRAIL.livePaused=true; TRAIL.liveState="loading"; if(typeof liveLoadShow==="function") liveLoadShow(false); liveLetGo(); ipcSend("@@trail:live-stop"); } } catch(e){} }
+    // leaving the editor ends Live's games; Live left on starts again once the editor is back
+    else { try { if(TRAIL.liveOn&&!TRAIL.livePaused){ TRAIL.livePaused=true; TRAIL.liveState="loading"; if(typeof liveLoadShow==="function") liveLoadShow(false); liveLetGo(); ipcSend("@@trail:live-stop"); } } catch(e){} ipcSend("@@trail:left"); }
   }
   // what is kept between runs (the panels' places, the zooms, the projects opened lately): the app keeps it in a file,
   // since a page shown from its own text has no storage; a browser showing the page keeps it itself

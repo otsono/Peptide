@@ -118,6 +118,7 @@ impl<F: FnMut(&str, &str)> CliStreamSink<'_, F> {
 }
 impl<F: FnMut(&str, &str)> crate::session::FrayStreamSink for CliStreamSink<'_, F> {
     fn on_ready(&mut self) { let _ = self.ready_tx.send(()); }
+    fn on_bye(&mut self) { (self.emit)("BYE", "BYE"); }
     // RESDIAG flows to the sink like a normal line (the caller's `emit` captures the
     // breadcrumb for the crash report and logs it), matching the prior behavior.
     fn on_resdiag(&mut self, line: &str) { (self.emit)(line, &Self::pretty(line)); }

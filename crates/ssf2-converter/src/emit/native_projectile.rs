@@ -286,7 +286,13 @@ pub fn write(char_dir: &Path, model: &SourceModel, runtime: &Runtime, spec: &Obj
     };
     let pkg = compile::Package::new(model, runtime);
     let owner_stores = |f: &str| pkg.stored.contains(f);
-    let jumps = label_jumps(model, pieces);
+    let mut jumps = label_jumps(model, pieces);
+    // (what its boxes take from a shield, by every declaration it is fired as, and for its own class,
+    // which shows none of its clips)
+    let shield: Vec<(u32, Option<f64>)> = std::iter::once(&spec.stats).chain(sharing.iter().copied())
+        .flat_map(|d| std::iter::once(d).chain(d.entries().iter().map(|(_, v)| v)).flat_map(compile::shield_stated).collect::<Vec<_>>()).collect();
+    for j in jumps.values_mut() { j.shield = shield.clone(); }
+    jumps.insert(String::new(), compile::ClipJumps { shield, ..Default::default() });
     // (the labels and frames of its clips, for a jump its code works out as it runs)
     let labels = super::native_fighter::stance_labels(model, pieces);
     let frames_of = super::native_fighter::clip_frames_of(model, pieces);
@@ -678,7 +684,9 @@ pub fn keyframes_with(path: &Path, key: &str, model: &SourceModel, pieces: &[Pie
             .map(|(f, l)| (2 * (f - p.from), l)).collect()).unwrap_or_default();
         if !marks.is_empty() {
             let shadowed = marks.iter().any(|(_, l)| *l == p.fm_name);
-            marks.insert(0, (0, if shadowed { String::new() } else { p.fm_name.clone() }));
+            // (kept in SSF2's format: the clip's own there, as its label layer has)
+            let own = || model.sprites.get(&p.sym).and_then(|s| s.labels.iter().find(|(f, _)| *f as u32 + 1 == p.from)).map(|(_, l)| l.clone()).unwrap_or_default();
+            marks.insert(0, (0, if crate::kept::on() { own() } else if shadowed { String::new() } else { p.fm_name.clone() }));
             // (two labels on one frame: the second is on the engine frame after)
             for n in 1..marks.len() { marks[n].0 = marks[n].0.max(marks[n - 1].0 + 1); }
             marks.retain(|(i, _)| *i < total);

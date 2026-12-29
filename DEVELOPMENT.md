@@ -485,7 +485,8 @@ the home screen's corner. playing the project:
   those files when the project is opened. `peptide import <file.ssf>` (the import screen's first choice) makes
   one native to SSF2: the structure converted the way the package has it (`ssf2_converter::kept`:
   one animation for each frame label of the fighter's own timeline, named as the label, in its
-  order, a label that places no clip of its own showing the one still there; nothing split, added
+  order, a label that places no clip of its own showing the one still there, one that places a clip
+  an earlier label placed first showing that clip, moved to where it is placed; nothing split, added
   or turned as a Fraymakers fighter needs), and the package kept in `source/`. its library is laid
   out as the conversion for Fraymakers lays it out: the same folders, file names, manifest and
   ids, each script a `.as` file whose `.meta` says `as3` and holding what the package itself has
@@ -549,9 +550,9 @@ the home screen's corner. playing the project:
   the official Fraymakers template of that kind, written as an SSF2 package and opened as any
   package is (`src/ssf2_new.rs`). the template's code is ported by hand in `templates/ssf2/<kind>/`:
   `port.jsonc` says which template animations make each fighter frame label, the frame scripts,
-  stats, attacks and projectile in SSF2's names and units, and the `.as` files are the classes it
-  is written with. the api layer a package is built on is read out of the installed game as the
-  project is made. From SSF2 File starts from a package instead.
+  stats, attacks, projectile and menu pictures in SSF2's names and units, and the `.as` files are the
+  classes it is written with. the template's costumes go in the project's palettes. the
+  api layer a package is built on is read out of the installed game as the project is made. From SSF2 File starts from a package instead.
 - **SSF2 export** -- a project native to SSF2 publishes as its own package: `peptide export
   --project <project.fraytools> [--out <dir>]` and the editor's Export (the costume table beside the
   package when its colours changed), `peptide ssf2 export
@@ -617,13 +618,37 @@ the home screen's corner. playing the project:
   - a new layer is placed as a new instance named the way the package names its kind
     (`attackBox2`), shaped after a box of that kind, on the clip its animation shows
   - a tween is written a frame at a time, where the editor shows it (`fra_pack::tween_frame`)
-  - an animation made shorter or taken out leaves the rest of its clip as the package has it, and
-    that is said. a layer that ends while its animation goes on has its boxes taken off
+  - an animation taken out leaves its clip as the package has it, and that is said. a layer that ends while its animation goes on has its boxes taken off
   - an entity is found again by its layers' ids when its file is renamed (`entities_moved`); one no
     longer in the project stays in the package, said
   - `box_map::write` changes only those frames: the frames after get back what the clip had. an
     untouched layer writes nothing, and two layers that go back to one placement on one frame have
     to agree.
+- **SSF2 clips of their own** -- two of a fighter's labels can place one clip each for itself. each such
+  placement's animations are planned alone, and where two placements change one thing of the clip
+  differently (a box, a picture, a frame's code, the length) the later one places a copy
+  (`native_split::fit`): `Change::Copy`, and a `Change::Point` for that label's frame. the import's
+  record is turned to the copy, so the rest of the export writes to it as to any clip. the copy is linked
+  to a copy of its clip's class under a new name, compiled in before the frame code (to the class itself
+  where only the look differs and the class did not read). what both animations put on one frame alike
+  goes there once (`once`).
+- **SSF2 new animations** -- an animation of the fighter's that is none of its imported labels is put in
+  its package (`native_label::add`). another label whose clip's class read, its constructor calling
+  no method of the class but the frames it lists, is the model: the new clip is
+  placed as that one is (`clip_write::add_label`: one frame more at the end of the timeline), its class
+  has that clip's fields and constructor with the new frame scripts (`native_frames::new_class`), and the
+  frame's own code is what every label frame runs, with the new name in it (`native_frames::label_code`).
+  the clip starts empty, and the layers go on it as any new layer goes on a clip (`box_map::Fresh`),
+  boxes under the names the package gives their kind.
+- **SSF2 clip lengths** -- before the boxes, pictures and frame code are compared, each clip is made
+  as long as the animations showing it (`ssf2_converter::clip_length::fit`). a longer animation's
+  import record is given the clip's new frames, each as the clip's last one was, so what its layers show
+  there is written like any other edit; a shorter one's record ends where the animation does, and the
+  clip with it, its frame code past that dropped from the constructor's list (`Change::Length`). a clip
+  grows only where every animation showing it grew alike, and is cut to the longest of them. it keeps its
+  length, and why is said, where an animation shows part of it, a label outside those animations or
+  another clip places it, a cut would take a frame with a label or one its code goes to by number, or a
+  cut clip's class is another clip's too.
 - **SSF2 colours** -- a project native to SSF2 keeps its palettes as imported (`source/palettes.json`),
   each file with the fighter it was made for. a costume is known by its id, so a renamed one keeps
   its place; a name, an order other than the table's, a colour taken out of the palette and the
@@ -680,8 +705,10 @@ the home screen's corner. playing the project:
   - a frame showing a different picture: the placement swapped to the shape that paints it
   - a picture taken off a frame, or put on one that had none, and a new image layer: the placement
     taken off, or placed
-  - a tween, a shortened or deleted animation and a renamed entity: as for the boxes. an opacity
-    edited is said, not written
+  - an opacity: the alpha of the placement's own colours on that frame, whatever tint they hold kept
+    (`Change::Fade`). a piece of a clip the animation places was imported at its own opacity times the
+    clip's, so it is written as so many times what it was (`Opacity::Times`)
+  - a tween, a deleted animation and a renamed entity: as for the boxes
   a piece of a clip the animation places is its innermost placement there (the import records the
   placements it goes through, `FrameImageEntry::nest`, and `placement()` gives the innermost), so
   its edit is written into that clip and shows wherever the clip is placed. a picture the import
@@ -2159,6 +2186,12 @@ a frame count → it gets doubled for the 30 → 60 fps move. this same canon
 is used by `entity_gen` (character hitboxes), `haxe_gen`
 (`generate_projectile_hitbox_stats`), and `extractor::convert_hitboxes`
 (single source of truth across the codebase).
+
+`flags` gives a true-or-false stat an engine field and value. a stat in `no_counterpart` goes into the
+box's metadata, which code reads back; a write of one, or of a stat no table names, is a gap in
+`port_report.json`. `shieldDamage` is worked out (`mappings.rs`, `shield_share`): the source's amount
+over the box's damage is `shieldDamageMultiplier`. so is `bury` (`Bury::fields`): the source's one
+count of frames is the engine's bury type, base and scaling.
 
 ---
 

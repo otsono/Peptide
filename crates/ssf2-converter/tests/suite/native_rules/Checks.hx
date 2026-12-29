@@ -20,6 +20,15 @@ function thrown() {
 	is("the splash of the next throw", hit(2), false);
 }
 
+// a box for fighters off the floor, on one standing: the box beside it lands, with all it states
+function groundedByAnAirBox() {
+	var hit = { index: 0, metadata: { onlyAffectsAir: true } };
+	var other = { index: 1, metadata: { onlyAffectsGround: true }, damage: 1, angle: 2, baseKnockback: 3, knockbackGrowth: 4, hitstop: 5, selfHitstop: 6, hitstun: 7, shieldDamageMultiplier: 8, hitstopNudgeMultiplier: 9, buryType: 10, buryTimeBase: 11, buryTimeScaling: 12 };
+	self.getHitboxStats = function(i) return [hit, other][i];
+	AirBoxes.airBoxConnected({ data: { hitboxStats: hit, foe: fresh() } });
+	is("what the box beside it states", [hit.damage, hit.angle, hit.baseKnockback, hit.knockbackGrowth, hit.hitstop, hit.selfHitstop, hit.hitstun, hit.shieldDamageMultiplier, hit.hitstopNudgeMultiplier, hit.buryType, hit.buryTimeBase, hit.buryTimeScaling].join(","), "1,2,3,4,5,6,7,8,9,10,11,12");
+}
+
 function poisoned() {
 	var foe = fresh();
 	for (i in 0...3) PoisonBoxes.poisonFoe({ data: { foe: foe, hitboxStats: { metadata: { poison: 1, poisonInterval: 10, poisonLength: 120 } } } });

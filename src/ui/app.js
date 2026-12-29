@@ -2251,7 +2251,7 @@
   document.querySelectorAll("[data-look]").forEach(g=>g.querySelectorAll("button").forEach(b=>b.addEventListener("click",()=>lookSet(g.dataset.look,b.dataset.v))));
   if(window.matchMedia) window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", lookApply);
   lookApply();
-  let setupStep = 0, setupFirst = true;
+  let setupStep = 0, setupFirst = true, setupBoot = "";      // (setupBoot: the build of Fraymakers picked, by its file; empty is the SDL one)
   const setupOverlay = $("setup-overlay");
 
   function openSetupModal(){
@@ -2259,6 +2259,8 @@
     setupStep = 0;
     $("s-fraymakers").value = CFG.fraymakersRoot || "";
     $("s-ssf2").value       = CFG.ssf2App || "";
+    $("s-graphics").hidden  = true;                                   // (shown once the folder is seen to have both builds)
+    graphicsPick(CFG.bootName || "");
     $("s-output").value     = CFG.outputDir || "";
     $("setup-modal").classList.toggle("settings", !setupFirst);      // (a reopen is Settings: every section at once, not the walk-through)
     $("set-title").hidden = setupFirst;
@@ -2267,6 +2269,8 @@
     setupOverlay.classList.add("show");
     ghAsk("status");
   }
+  function graphicsPick(boot){ setupBoot=boot; $("s-graphics").querySelectorAll("button").forEach(b=>b.classList.toggle("on", (b.dataset.boot==="hlboot.dat")===(boot==="hlboot.dat"))); }
+  $("s-graphics").querySelectorAll("button").forEach(b=>b.addEventListener("click",()=>graphicsPick(b.dataset.boot)));
   function closeSetupModal(){ setupOverlay.classList.remove("show"); }
   // backdrop click dismisses only on a reopen (never on the mandatory first run)
   setupOverlay.addEventListener("click",(e)=>{ if(e.target===setupOverlay && !setupFirst) closeSetupModal(); });
@@ -2316,11 +2320,12 @@
   // needed, so an empty box has none, and with both empty the step says Skip
   const SETUP_GAMES=[["fraymakers","s-fraymakers","b-fray"],["ssf2","s-ssf2","b-ssf2"]];
   function revalidateSetup(){
-    SETUP_GAMES.forEach(([game, input, id])=>{ const at=$(input).value.trim(); if(at) ipcSend("@@setup:check:"+game+":"+at); else $(id).hidden=true; });
+    SETUP_GAMES.forEach(([game, input, id])=>{ const at=$(input).value.trim(); if(at) ipcSend("@@setup:check:"+game+":"+at); else { $(id).hidden=true; if(game==="fraymakers") $("s-graphics").hidden=true; } });
     if(setupFirst&&SETUP_STEPS[setupStep]==="engines") $("wiz-next").textContent=SETUP_GAMES.some(([,input])=>$(input).value.trim()) ? "Next" : "Skip";
   }
-  window.onSetupChecked = function(game, path, found){
-    const [,input,id]=SETUP_GAMES.find(g=>g[0]===game); if(path===$(input).value.trim()) badge(id, found);
+  window.onSetupChecked = function(game, path, found, picks){
+    const [,input,id]=SETUP_GAMES.find(g=>g[0]===game); if(path!==$(input).value.trim()) return;
+    badge(id, found); if(game==="fraymakers") $("s-graphics").hidden=!picks;
   };
   ["s-fraymakers","s-ssf2"].forEach(id=>{
     const el=$(id); if(el) el.addEventListener("input", revalidateSetup);
@@ -2328,6 +2333,7 @@
   function saveSetup(){
     const payload = JSON.stringify({
       fraymakersRoot: $("s-fraymakers").value.trim(),
+      bootName:       setupBoot,
       ssf2App:        $("s-ssf2").value.trim(),
       outputDir:      $("s-output").value.trim(),
     });

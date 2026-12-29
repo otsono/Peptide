@@ -14,6 +14,8 @@ what happens.
 
 run `peptide` with no arguments (or open the app). the first run walks you through Setup
 (where your games are installed). either game, or both, can be left out.
+on Windows, Graphics under the Fraymakers folder picks which of the game's two builds Peptide runs:
+SDL (the default) or DirectX. it shows once the folder has both, and counts from the next launch.
 
 - **home screen**: Open Project… (any `.fraytools` project, or a `.ssf`/`.swf`, opened as a
   project kept in SSF2's code), New Project… (from an official Fraymakers template), Convert
@@ -21,6 +23,7 @@ run `peptide` with no arguments (or open the app). the first run walks you throu
 - **the editor**: animations, layers, keyframes, collision boxes, palettes and scripts, with
   api completion and error checks in the code editor.
 - **Live**: plays the animation you're editing in the running game, next to the draft view.
+  the game it started closes when you leave the editor, or after ten minutes out of Live.
 - **Export / Publish**: Export (⌘/Ctrl+E) builds the project's `.fra` into the game's custom
   folder and the project's publish folders, asking first about one outside the project and the
   game. Quick Export (Ctrl+Enter, Control on a mac too) goes to every folder without asking.

@@ -52,6 +52,8 @@ pub struct Parts {
     pub clips: Vec<Clip>,
     /// what the package's own timeline shows, from its second frame
     pub root: Vec<Place>,
+    /// each picture painted on a shape, as some packages keep them, where a costume does not recolour it
+    pub painted: bool,
 }
 
 fn cstr(out: &mut Vec<u8>, s: &str) { out.extend_from_slice(s.as_bytes()); out.push(0); }
@@ -71,7 +73,7 @@ fn alpha_of(a: f64) -> swf::ColorTransform {
 }
 
 /// a clip's frames as tags: each frame says only what changed from the one before
-fn frames_of(clip: &Clip, ids: &dyn Fn(&What) -> Result<u16>, version: u8) -> Result<Vec<u8>> {
+fn frames_of(clip: &Clip, ids: &dyn Fn(&What) -> Result<u16>, painted: bool, version: u8) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut was: BTreeMap<u16, &Place> = BTreeMap::new();
     for (i, frame) in clip.frames.iter().enumerate() {
@@ -91,8 +93,11 @@ fn frames_of(clip: &Clip, ids: &dyn Fn(&What) -> Result<u16>, version: u8) -> Re
                 depth: *depth, matrix: Some(matrix(&p.matrix)),
                 // (an opacity set, or one set before and now back to whole)
                 color_transform: (p.alpha < 1.0 || (same && was[depth].alpha < 1.0)).then(|| alpha_of(p.alpha)),
-                ratio: None, name: if same { None } else { name }, clip_depth: None, class_name: None, filters: None, background_color: None,
-                blend_mode: None, clip_actions: None, has_image: false, is_bitmap_cached: None, is_visible: None, amf_data: None,
+                // (the frame it came in on: going back to an earlier frame, the player keeps what is at
+                // a depth unless this differs, so a clip replaced there would stay on screen)
+                ratio: (!same).then_some(i as u16), name: if same { None } else { name }, clip_depth: None, class_name: None, filters: None, background_color: None,
+                blend_mode: None, clip_actions: None,
+                has_image: !painted && !same && matches!(p.what, What::Picture(_)), is_bitmap_cached: None, is_visible: None, amf_data: None,
             };
             swf::write::write_tag(&swf::Tag::PlaceObject(Box::new(po)), version, &mut out).map_err(|e| anyhow!("writing a placement: {e}"))?;
         }
@@ -156,10 +161,10 @@ pub fn swf(parts: &Parts, version: u8, rate: f32) -> Result<Vec<u8>> {
     };
     let mut pictures: BTreeMap<&str, u16> = BTreeMap::new();
     for (key, img) in &parts.pictures {
-        let (bitmap, shape) = (fresh()?, fresh()?);
-        body.extend(tag(36, &picture_body(bitmap, img)?));
-        body.extend(shape_tag(&painting(shape, bitmap, img.width(), img.height()))?);
-        pictures.insert(key, shape);
+        let id = fresh()?;
+        body.extend(tag(36, &picture_body(id, img)?));
+        let id = if parts.painted { let shape = fresh()?; body.extend(shape_tag(&painting(shape, id, img.width(), img.height()))?); shape } else { id };
+        pictures.insert(key, id);
     }
     let mut rects: Vec<(([u64; 4], [u8; 4]), u16)> = Vec::new();
     for p in parts.clips.iter().flat_map(|c| c.frames.iter().flatten()) {
@@ -185,7 +190,7 @@ pub fn swf(parts: &Parts, version: u8, rate: f32) -> Result<Vec<u8>> {
         };
         let mut inner = id.to_le_bytes().to_vec();
         inner.extend_from_slice(&u16::try_from(clip.frames.len().max(1)).map_err(|_| anyhow!("a clip too long"))?.to_le_bytes());
-        inner.extend(frames_of(clip, &ids, version)?);
+        inner.extend(frames_of(clip, &ids, parts.painted, version)?);
         if clip.frames.is_empty() { inner.extend(tag(SHOW_FRAME, &[])); }
         inner.extend_from_slice(&[0, 0]);
         body.extend(tag(DEFINE_SPRITE, &inner));
@@ -215,7 +220,7 @@ pub fn swf(parts: &Parts, version: u8, rate: f32) -> Result<Vec<u8>> {
             What::Rect(..) => bail!("the package's own timeline places a rectangle"),
         }
     };
-    body.extend(frames_of(&root, &ids, version)?);
+    body.extend(frames_of(&root, &ids, parts.painted, version)?);
     body.extend_from_slice(&[0, 0]);
     let header = swf::Header {
         compression: swf::Compression::None, version,
@@ -264,10 +269,30 @@ mod tests {
         assert!(matches!(parsed.tags.first(), Some(swf::Tag::FileAttributes(_))));
         let sprites: Vec<&swf::Sprite> = parsed.tags.iter().filter_map(|t| match t { swf::Tag::DefineSprite(s) => Some(s), _ => None }).collect();
         assert_eq!(sprites.iter().map(|s| s.num_frames).collect::<Vec<_>>(), vec![1, 2]);
+        // (its picture placed itself, which is what a costume recolours)
+        assert!(sprites[1].tags.iter().any(|t| matches!(t, swf::Tag::PlaceObject(p) if p.has_image)));
         let named = sprites[1].tags.iter().any(|t| matches!(t, swf::Tag::PlaceObject(p) if p.name.map(|n| n.to_str_lossy(encoding_rs::WINDOWS_1252)).as_deref() == Some("attackBox")));
         assert!(named);
         assert!(sprites[1].tags.iter().any(|t| matches!(t, swf::Tag::RemoveObject(r) if r.depth == 2)));
         let links: Vec<String> = parsed.tags.iter().filter_map(|t| match t { swf::Tag::SymbolClass(l) => Some(l.iter().map(|x| x.class_name.to_str_lossy(encoding_rs::WINDOWS_1252).into_owned()).collect::<Vec<_>>()), _ => None }).flatten().collect();
         assert_eq!(links, vec!["Main".to_string(), "pkg.Moving".into()]);
+    }
+
+    #[test]
+    fn a_clip_put_in_anothers_place_says_the_frame_it_came_in_on() {
+        let mut parts = Parts::default();
+        let at = |x: f64| [1.0, 0.0, 0.0, 1.0, x, 0.0];
+        let boxed = || vec![vec![Place { depth: 1, what: What::Rect([0.0, 0.0, 10.0, 10.0], [0, 0, 0, 0]), matrix: at(0.0), name: None, alpha: 1.0 }]];
+        let shown = |c: usize, x: f64| vec![Place { depth: 3, what: What::Clip(c), matrix: at(x), name: Some("stance".into()), alpha: 1.0 }];
+        for _ in 0..2 { parts.clips.push(Clip { class: None, frames: boxed(), labels: BTreeMap::new() }); }
+        // (one clip, moved, then another in its place under the same name)
+        parts.clips.push(Clip { class: Some("fighter".into()), frames: vec![shown(0, 0.0), shown(0, 4.0), shown(1, 4.0), shown(0, 4.0)], labels: BTreeMap::new() });
+        let swf = swf(&parts, 10, 30.0).unwrap();
+        let data = crate::ssf::decompress(&container(&swf)).unwrap();
+        let buf = swf::decompress_swf(&data[..]).unwrap();
+        let parsed = swf::parse_swf(&buf).unwrap();
+        let fighter = parsed.tags.iter().filter_map(|t| match t { swf::Tag::DefineSprite(s) if s.num_frames == 4 => Some(s), _ => None }).next().unwrap();
+        let ratios: Vec<Option<u16>> = fighter.tags.iter().filter_map(|t| match t { swf::Tag::PlaceObject(p) => Some(p.ratio), _ => None }).collect();
+        assert_eq!(ratios, [Some(0), None, Some(2), Some(3)]);
     }
 }

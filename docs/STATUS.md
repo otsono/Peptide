@@ -163,6 +163,21 @@ different point of the hop and lands a different box of it (sweet against sour s
 rows are the harness's until it lands the same box; the boxes themselves are checked by
 `tools/tests/parity_check.py`.
 
+what a box states beside its launch, from each engine's published description of the stat. played in a
+match here: every field is taken, their unstated values are 1, 1, 1.4 and no bury, and a foe stays
+buried `buryTimeBase` plus `buryTimeScaling` for each percent, the hit's own included, and 8 frames.
+what a shield loses is not seen (it did not break in that match), nor are the two games compared:
+
+| the source's | here | not carried |
+|---|---|---|
+| `shieldDamage`, 0 or more, an amount | `shieldDamageMultiplier`, that amount over the box's damage; code that writes either moves the share | the 1 a shield always loses at least; an amount on a box of no damage; a damage a fighter's code writes on its shot, whose share stays |
+| `sdiDistance`, how far the one hit can move itself while the hit holds it, 1 unless stated | `hitstopNudgeMultiplier`, as stated (0 holds it still) | the two engines' own distances are not compared |
+| `ignoreChargeDamage`, a box charging does not strengthen | `maxChargeDamageMultiplier: 1` | code that writes it as a value worked out as it runs (a gap, the rest of the write stays); code that writes it back to false (megaman's) leaves it at 1 until the next animation |
+| `pitfall`, above 0, the source frames a foe on the ground is buried, 0.6 more for each percent | `buryType: BuryType.BURY`, `buryTimeBase` twice it, `buryTimeScaling: 1.2` | how fast struggling frees the foe is this engine's own |
+| `sleep`, the source frames a foe on the ground sleeps, 2 more for each percent | nothing: jigglypuff's up special lands its hit of no damage and no more | needs a rule of the fighter's own, and a match to show that such a hit is told to its listeners, how long this engine's disabled state holds, and what a hit does to a fighter in it |
+
+a stage's hazards write their boxes through their own code (`stage_emit.rs`), which carries none of these.
+
 the scoreboard (`tools/tests/scoreboard.py`), fourteen fighters: every one
 passes all six gates and soaks clean; states off 0 but for bowser (1) and pichu (2), freeze off 0 or 1,
 timing off 0, rollback replays off 0 to 4 of about 1400 each. what is left is mostly
@@ -1113,7 +1128,7 @@ measured live afterwards, against what the source's own arithmetic says each lau
     attaches to `self`: `self.int`/
     `self.uint`→`Std.int`, `self.Number(x)`→`Std.parseFloat(Std.string(x))` (`Std` is
     in character-script scope, confirmed by a live probe). Stat fields: `hasEffect`→
-    `flinch`, `sdiDistance`→`hitstopNudgeMultiplier` (value/6, since SSF2 default is 6),
+    `flinch`, `sdiDistance`→`hitstopNudgeMultiplier` (as stated: 1 is each engine's own distance),
     `shieldDamage`→`shieldDamageMultiplier: 1` with the old value kept in a TODO.
   - **method calls, `no_equivalent` (57), commented out.** item system (`getItem`,
     `getItems`, `getItemStat`, `tossItem`, `toToss`, `removeItem`,
@@ -1141,7 +1156,8 @@ measured live afterwards, against what the source's own arithmetic says each lau
     `isEqual`.
   - **hitbox/attack stat fields still with no FM mapping**, surfaced as compile/runtime
     "invalid stat" for per-site fixing: `camShake`, `chargedPriority`, `ignoreChargeDamage`,
-    `meteorBounce`, `onlyAffectsGround`. `stackKnockback` is actually a real FM
+    `meteorBounce`, `onlyAffectsGround` (the text pipeline's; a fighter's own box stats are in the
+    table under "what a box states beside its launch"). `stackKnockback` is actually a real FM
     `HitboxStatsProps` field (same name) so it passes through fine, not a gap. NB: the
     "Invalid hitbox stat" check fires only when a hitbox is ACTIVE in-engine, so an eval
     `updateHitboxStats(0, {x: 1})` on an inactive box won't surface it; confirm field
@@ -2644,7 +2660,12 @@ are catalogued in the two new sections above; the items here are the main conver
   - Live's controls: a tag saved in either game can be picked for the controller (Live options), and
     for the keyboard one saved in Fraymakers or the keys of another of SSF2's players. SSF2 reads the
     controller itself, as only it can tell the buttons its tags name. until it has heard one, Live's
-    standard controls stand in. tried with a controller made up in the game, never with a real one.
+    standard controls stand in. Fraymakers keeps separate tags for its SDL and DirectX builds: both are
+    offered, the other build's by its name. tried with a controller made up in the game, never with a
+    real one, and on SDL only.
+  - known issue (windows, reported): Fraymakers launched with injections is said to stay running after it
+    is closed. it closes at once on macOS with every injection on, so the cause is not known. a game that
+    says it is quitting and is still there three seconds later is ended by Peptide.
   - known issue (windows): a game that is put away as Live is left is taken out of Peptide's window
     before it is held still. held inside it, it stopped Peptide at the next change of window. written
     from the report and never run on windows.
@@ -3079,8 +3100,7 @@ export"), and SSF2 Live plays that package. what is still missing:
 - colours: edits in a project imported with no costume table near, whose fighter the table does
   list, are reported, not written: its slots are the art's colours, which need not be ones the
   table's costumes swap. so are single colours changed on a fighter whose costumes are settings
-  over the whole art (fox, marth, donkey kong): their settings are edited instead. a new fighter's entry in the table has not been
-  played in the game yet (the table reads back right).
+  over the whole art (fox, marth, donkey kong): their settings are edited instead.
 - art and animation edits are written where the package has a placement for them (DEVELOPMENT
   "SSF2 animation pictures"), a piece of a clip the animation places included: it is written into
   that clip, so it changes wherever the clip is placed (the export says so; ness's up smash).
@@ -3111,32 +3131,54 @@ export"), and SSF2 Live plays that package. what is still missing:
   from: the animation's own where the picture holds all a placement draws, else the pieces' inside
   the clip it places, each piece by its own (a picture drawn from the animation's placement and
   from pieces inside a clip it places moves each in its own clip: kirby's copied falcon punch).
-- box edits with no place in the package are reported, not written: a box frame past the end of the
-  clip it shows, a box layer on an animation with no box of the package, one the converter added
+- box edits with no place in the package are reported, not written: a box frame past the end of a
+  clip that keeps its length, a box layer on an animation with no box of the package, one the converter added
   for Fraymakers (the item box's custom boxes) edited (DEVELOPMENT "SSF2 boxes").
 - a picture edit changes the picture everywhere the package shows it: the package keeps one bitmap
   per picture, shared by every clip that places it. two files of the library drawn from one picture
   (two fighters of a package) are one edit: painted apart, one is put in and the other reported.
-- a picture's opacity edited, and an animation made shorter or taken out, are reported, not written:
-  the clip keeps its length and what it shows past the animation's end.
+- a picture's opacity is written on its placement (DEVELOPMENT "SSF2 animation pictures"). reported,
+  not written: the opacity of a picture the import drew from two or more pieces, and one wanted more
+  opaque than the faded clip it is in lets it be. a picture at no opacity at all does not come back in
+  when the package is imported again.
+- an animation made longer or shorter makes its clip as long (DEVELOPMENT "SSF2 clip lengths").
+  reported, not written: a clip another animation shows at another length, one the package plays
+  anywhere else, one an animation shows part of, one that shows nothing at all, and a cut that would take
+  a label or a frame its code goes to by number. a clip inside a longer one plays on in the new frames, whatever the layers show
+  there. a label inside the clip stays on the frame it is on. an animation taken out stays in the package.
+- two animations showing one clip: changed differently, the second gets its own copy of the clip where
+  its label places the clip itself. where it goes on with the first label's placement (most ground and
+  air specials), or the clip's class did not read whole, the first label's edits are written and the
+  second's reported. so is a frame of a short clip looping inside both, which each shows. changed on one
+  of them only, the clip changes for both, and that is not said. a
+  label placing the clip at another size or turn than the first one that placed it imports empty.
 - the written source names locals `localN` and untyped parameters `argN` (packages carry no
   names for them), and marks a value the decompiler can't read `(/* ? */ null)`. a field the
   class gets from outside the package (a clip's `x`) keeps its `this.`.
-- a stage's layout (its platforms, camera and the art placed on it) and a project's content names
-  and descriptions are reported on export, not written: a stage's layout is its code and clips, and
-  a name is text in the package's code, where the writer only changes numbers.
-- a new SSF2 fighter's moves end as the port says, which is not yet checked in a match: its
-  landings, skids and the like end with the move's end, and its projectile does not break on the
-  ground as the template's does.
-- a frame label is written back when its animation is renamed. a label or animation added in the
-  editor has no frames of the fighter's timeline to go on and is not written yet, and code that
-  sends the fighter to a renamed label by its old name is left as it is.
+- a stage's boundaries, spawn points and floors are written where the package places each as one piece.
+  reported, not written: its art, a platform added or taken out, its name (which the game has, not the
+  package) and any description (SSF2 shows none).
+- a new SSF2 fighter is played in the game (its moves, landings, grabs and throws, being hit, the
+  ledge, its projectile, and its costumes, head and portrait). picking up and throwing items is not
+  checked, and its select screen chip shows once Live has played it a match: the game reads the
+  chips of the packages it has loaded.
+- a frame label is written back when its animation is renamed. code that sends the fighter to a
+  renamed label by its old name is left as it is.
+- an animation added to a fighter becomes a label at the end of its timeline, with a clip and a class of
+  its own (DEVELOPMENT "SSF2 new animations"). its pictures, boxes, labels and frame scripts are written,
+  points and bodies are not. played in the game on an edited sandbag: a new move with values of its own
+  runs to its end and hits, a move made longer plays its new frames once the code that ends it is moved
+  to the new last frame, two moves that shared a clip each show their own opacity, and an added picture
+  wears the costumes. it plays only when
+  code sends the fighter to it, and its attacks need values under its name in the attack data; the export
+  says both. refused, and said: a fighter whose label frames do not all run one code (kirby), a name a
+  label has, a layer another animation is or was on, code that did not read or does not compile. one added to a
+  projectile, an effect, a menu entity or the second fighter of a package is not written.
 - SSF2 has no assists, and SSF2 Live plays a music project as one of no fighter: a stage picks its
   own music.
 - SSF2 Live plays a fighter the game ships in that fighter's slot, and lists one it does not have
-  in a copy of the game's fighter list. the game loads such a package; picking it on the select
-  screen and playing a match with it is not checked yet, and it has no chip or portrait art of
-  its own there.
+  in a copy of the game's fighter list. one with no `<id>_select`, `<id>_charselect` or
+  `<id>_stock` clip has no chip or icon there, and shows mario's portrait.
 
 ## where SSF2's frame time goes
 

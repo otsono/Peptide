@@ -77,6 +77,11 @@ pub struct Config {
     pub engine_name: String,
 }
 
+/// the two builds of itself Fraymakers ships: the one that draws with SDL, on every system, and the
+/// one that draws with DirectX, on Windows
+pub const SDL_BOOT: &str = "hlboot-sdl.dat";
+pub const DIRECTX_BOOT: &str = "hlboot.dat";
+
 /// The stage and assist a Fraymakers quick boot uses when nothing else is picked.
 pub const DEFAULT_STAGE: &str = "thespire";
 /// The fighter each player of a quick boot gets when none is picked.
@@ -182,6 +187,12 @@ impl Config {
         !entered.trim().is_empty() && self.boot_file(&platform::game_folder(entered, "Fraymakers")).is_file()
     }
 
+    /// whether a folder entered in Settings has both builds of the game to pick from. only Windows
+    /// can: the DirectX one runs nowhere else, though the other systems' installs carry its file
+    pub fn picks_graphics(&self, entered: &str) -> bool {
+        cfg!(windows) && has_both_builds(&platform::game_folder(entered, "Fraymakers"))
+    }
+
     /// Fraymakers' folder, or what to say where the game isn't there
     pub fn fraymakers_needed(&self) -> Result<PathBuf, String> {
         self.fraymakers_installed().ok_or_else(|| not_found("Fraymakers", "folder", self.fraymakers_root()))
@@ -276,20 +287,19 @@ impl Config {
     pub fn boot_name(&self) -> String {
         if let Some(b) = env("FRAY_BOOT") { return b; }
         if !self.boot_name.is_empty() { return self.boot_name.clone(); }
-        "hlboot-sdl.dat".to_string()
+        SDL_BOOT.to_string()
     }
 
-    /// The boot bytecode inside the install `dir`. an explicit `FRAY_BOOT` / config name is
-    /// taken as given; otherwise the first of the builds the game ships that is present (the
-    /// SDL build, then the plain one), so an install that only carries `hlboot.dat` still boots.
+    /// The boot bytecode inside the install `dir`. an explicit `FRAY_BOOT`, or a config name of
+    /// neither build the game ships, is taken as given; otherwise the build Settings has, or the
+    /// other where that one is not there, so an install that only carries one still boots.
     pub fn boot_file(&self, dir: &std::path::Path) -> PathBuf {
         let named = self.boot_name();
-        let from_env = env("FRAY_BOOT").is_some();
-        let from_config = !self.boot_name.is_empty() && self.boot_name != "hlboot-sdl.dat";
-        if from_env || from_config {
+        if env("FRAY_BOOT").is_some() || ![SDL_BOOT, DIRECTX_BOOT].contains(&named.as_str()) {
             return dir.join(named);
         }
-        ["hlboot-sdl.dat", "hlboot.dat"].iter().map(|n| dir.join(n)).find(|p| p.is_file())
+        let other = if named == DIRECTX_BOOT { SDL_BOOT } else { DIRECTX_BOOT };
+        [named.as_str(), other].iter().map(|n| dir.join(n)).find(|p| p.is_file())
             .unwrap_or_else(|| dir.join(named))
     }
 
@@ -317,6 +327,8 @@ impl Config {
     }
 }
 
+fn has_both_builds(dir: &std::path::Path) -> bool { [SDL_BOOT, DIRECTX_BOOT].iter().all(|n| dir.join(n).is_file()) }
+
 /// (the page offers Settings beside any message that names it)
 fn not_found(game: &str, what: &str, at: Option<PathBuf>) -> String {
     format!("{game} wasn't found{}. Set the {game} {what} in Settings.", at.map(|p| format!(" at {}", p.display())).unwrap_or_default())
@@ -342,7 +354,7 @@ mod tests {
             fraymakers_prompt_decided: true,
             stage: "yard".into(),
             assist: "someassist".into(),
-            boot_name: "hlboot-sdl.dat".into(),
+            boot_name: DIRECTX_BOOT.into(),
             engine_name: String::new(),
             remember_launch: true,
             launch_p1: "/work/out/hero/hero.fraytools".into(),
@@ -399,6 +411,24 @@ mod tests {
         let cfg = Config { output_dir: "./characters".into(), ..Default::default() };
         assert!(cfg.output_dir().is_absolute() && cfg.output_dir().ends_with("characters"));
         assert_eq!(cfg.output_dir().parent(), default_output_dir().parent());
+    }
+
+    #[test]
+    fn the_build_picked_is_the_one_run_where_it_is_there() {
+        let dir = std::env::temp_dir().join(format!("peptide-builds-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let runs = |name: &str| Config { boot_name: name.into(), ..Default::default() }.boot_file(&dir).file_name().unwrap().to_string_lossy().into_owned();
+        // (one build in the folder is the one run, whichever is picked)
+        std::fs::write(dir.join(DIRECTX_BOOT), "").unwrap();
+        assert_eq!((runs(""), runs(SDL_BOOT), runs(DIRECTX_BOOT)), (DIRECTX_BOOT.into(), DIRECTX_BOOT.into(), DIRECTX_BOOT.into()));
+        assert!(!has_both_builds(&dir));
+        std::fs::write(dir.join(SDL_BOOT), "").unwrap();
+        assert_eq!((runs(""), runs(SDL_BOOT), runs(DIRECTX_BOOT)), (SDL_BOOT.into(), SDL_BOOT.into(), DIRECTX_BOOT.into()));
+        assert!(has_both_builds(&dir));
+        assert_eq!(Config::default().picks_graphics(&dir.display().to_string()), cfg!(windows));
+        std::fs::remove_file(dir.join(DIRECTX_BOOT)).unwrap();
+        assert_eq!((runs(DIRECTX_BOOT), runs("mine.dat")), (SDL_BOOT.into(), "mine.dat".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

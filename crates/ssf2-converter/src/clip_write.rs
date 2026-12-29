@@ -154,6 +154,69 @@ pub fn rename_labels(swf_bytes: &[u8], clip: u16, renames: &BTreeMap<String, Str
     Ok((swf_out, said))
 }
 
+/// the package with one more frame at the end of clip `root`'s timeline, labelled `label`: what the frame
+/// labelled `like` shows, but for the clip it has at `depth`, whose placement there places a new clip,
+/// empty and `frames` long, with `labels` (by frame) in it, linked to `class`. gives the new clip's id
+pub fn add_label(swf_bytes: &[u8], root: u16, like: &str, depth: u16, label: &str, frames: u16, labels: &BTreeMap<u16, String>, class: &str) -> Result<(Vec<u8>, u16)> {
+    let buf = swf::decompress_swf(swf_bytes)?;
+    let parsed = swf::parse_swf(&buf)?;
+    let ranges = tag_ranges(&buf.data)?;
+    if ranges.len() != parsed.tags.len() { bail!("the package's tags read as {} and {}", ranges.len(), parsed.tags.len()); }
+    let at = parsed.tags.iter().position(|t| matches!(t, swf::Tag::DefineSprite(s) if s.id == root)).ok_or_else(|| anyhow!("clip {root} is not a clip"))?;
+    let swf::Tag::DefineSprite(line) = &parsed.tags[at] else { unreachable!() };
+    let (id, version) = (next_id(&buf.data, &ranges)?, buf.header.version());
+    let write = |t: &swf::Tag, out: &mut Vec<u8>| swf::write::write_tag(t, version, out).map_err(|e| anyhow!("writing a label: {e}"));
+    let named = |l: &str, out: &mut Vec<u8>| write(&swf::Tag::FrameLabel(swf::FrameLabel { label: swf::SwfStr::from_utf8_str(l), is_anchor: false }), out);
+    // what each depth of the timeline has at its end, and had on the frame to go by
+    let mut now: BTreeMap<u16, swf::PlaceObject> = BTreeMap::new();
+    let (mut model, mut found, mut shown) = (None, false, 0u16);
+    for t in &line.tags {
+        match t {
+            swf::Tag::PlaceObject(p) => match (p.action, now.get_mut(&p.depth)) {
+                (swf::PlaceObjectAction::Replace(c), Some(was)) => { merge(was, p); was.action = swf::PlaceObjectAction::Place(c); }
+                (swf::PlaceObjectAction::Place(c) | swf::PlaceObjectAction::Replace(c), _) => { let mut p = copy(p); p.action = swf::PlaceObjectAction::Place(c); now.insert(p.depth, p); }
+                (_, Some(was)) => merge(was, p),
+                _ => {}
+            },
+            swf::Tag::RemoveObject(r) => { now.remove(&r.depth); }
+            swf::Tag::FrameLabel(l) => found |= l.label.to_str_lossy(encoding_rs::WINDOWS_1252) == like,
+            swf::Tag::ShowFrame => {
+                shown += 1;
+                if found && model.is_none() { model = Some(now.iter().map(|(d, p)| (*d, copy(p))).collect::<BTreeMap<_, _>>()); }
+            }
+            _ => {}
+        }
+    }
+    let mut model = model.ok_or_else(|| anyhow!("clip {root} has no label {like}"))?;
+    model.get_mut(&depth).ok_or_else(|| anyhow!("clip {root} places nothing at {depth} on {like}"))?.action = swf::PlaceObjectAction::Place(id);
+    let (a, b) = ranges[at];
+    let head = u16::from_le_bytes([buf.data[a], buf.data[a + 1]]);
+    let mut inner = buf.data[if head & 0x3f == 0x3f { a + 6 } else { a + 2 } + 4..b].to_vec();
+    if inner.ends_with(&[0, 0]) && matches!(tag_ranges(&inner)?.last(), Some(&(_, e)) if e + 2 == inner.len()) { inner.truncate(inner.len() - 2); }
+    for _ in shown..line.num_frames { write(&swf::Tag::ShowFrame, &mut inner)?; }
+    for (d, p) in &now { if model.get(d) != Some(p) { write(&swf::Tag::RemoveObject(swf::RemoveObject { depth: *d, character_id: None }), &mut inner)?; } }
+    named(label, &mut inner)?;
+    for (d, p) in model { if now.get(&d) != Some(&p) { write(&swf::Tag::PlaceObject(Box::new(p)), &mut inner)?; } }
+    write(&swf::Tag::ShowFrame, &mut inner)?;
+    let mut empty = Vec::new();
+    for f in 0..frames {
+        if let Some(l) = labels.get(&f) { named(l, &mut empty)?; }
+        write(&swf::Tag::ShowFrame, &mut empty)?;
+    }
+    let last_links = parsed.tags.iter().rposition(|t| matches!(t, swf::Tag::SymbolClass(_))).ok_or_else(|| anyhow!("the package links no clip to a class"))?;
+    let mut out = Vec::with_capacity(buf.data.len() + 1024);
+    for (i, &(s, e)) in ranges.iter().enumerate() {
+        if i == at { out.extend(sprite_tag(id, frames, &empty)); out.extend(sprite_tag(root, line.num_frames.max(shown) + 1, &inner)); } else { out.extend_from_slice(&buf.data[s..e]); }
+        if i == last_links { write(&swf::Tag::SymbolClass(vec![swf::SymbolClassLink { id, class_name: swf::SwfStr::from_utf8_str(class) }]), &mut out)?; }
+    }
+    out.extend_from_slice(&[0, 0]);
+    let h = &buf.header;
+    let header = swf::Header { compression: h.compression(), version: h.version(), stage_size: *h.stage_size(), frame_rate: h.frame_rate(), num_frames: h.num_frames() };
+    let mut swf_out = Vec::new();
+    swf::write::write_swf_raw_tags(&header, &out, &mut swf_out).map_err(|e| anyhow!("writing the package: {e}"))?;
+    Ok((swf_out, id))
+}
+
 /// a DefineSprite tag from its own tags' bytes (an End is put after them)
 pub(crate) fn sprite_tag(id: u16, frames: u16, inner: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(inner.len() + 12);
@@ -419,5 +482,47 @@ pub(crate) fn copy<'a>(p: &swf::PlaceObject<'a>) -> swf::PlaceObject<'a> {
         ratio: p.ratio, name: p.name, clip_depth: p.clip_depth, class_name: p.class_name, filters: p.filters.clone(),
         background_color: p.background_color, blend_mode: p.blend_mode, clip_actions: p.clip_actions.clone(),
         has_image: p.has_image, is_bitmap_cached: p.is_bitmap_cached, is_visible: p.is_visible, amf_data: p.amf_data,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// a label more: what its model shows, whatever the timeline ends on, its own clip in the model's place
+    #[test]
+    fn a_new_label_shows_what_its_model_does_with_a_clip_of_its_own() {
+        let place = |depth, id, x: f64, name: Option<&'static str>| swf::Tag::PlaceObject(Box::new(swf::PlaceObject {
+            version: 2, action: swf::PlaceObjectAction::Place(id), depth, matrix: Some(swf::Matrix::translate(swf::Twips::from_pixels(x), swf::Twips::ZERO)), color_transform: None, ratio: None,
+            name: name.map(Into::into), clip_depth: None, class_name: None, filters: None, background_color: None, blend_mode: None, clip_actions: None, has_image: false,
+            is_bitmap_cached: None, is_visible: None, amf_data: None,
+        }));
+        let label = |l: &'static str| swf::Tag::FrameLabel(swf::FrameLabel { label: l.into(), is_anchor: false });
+        let off = |depth| swf::Tag::RemoveObject(swf::RemoveObject { depth, character_id: None });
+        let clip = |id| swf::Tag::DefineSprite(swf::Sprite { id, num_frames: 1, tags: vec![swf::Tag::ShowFrame] });
+        // depth 1 is there throughout, 3 is the label's clip, 5 only on the last frame
+        let tags = vec![clip(2), clip(4), swf::Tag::DefineSprite(swf::Sprite { id: 6, num_frames: 2, tags: vec![
+            label("one"), place(1, 2, 9.0, None), place(3, 2, 5.0, Some("held")), swf::Tag::ShowFrame,
+            label("two"), off(3), place(3, 4, 7.0, Some("held")), place(5, 4, 1.0, None), swf::Tag::ShowFrame,
+        ] }), swf::Tag::SymbolClass(vec![swf::SymbolClassLink { id: 6, class_name: "Main".into() }]), swf::Tag::ShowFrame];
+        let header = swf::Header {
+            compression: swf::Compression::None, version: 10,
+            stage_size: swf::Rectangle { x_min: swf::Twips::ZERO, x_max: swf::Twips::from_pixels(100.0), y_min: swf::Twips::ZERO, y_max: swf::Twips::from_pixels(100.0) },
+            frame_rate: swf::Fixed8::from_f32(30.0), num_frames: 1,
+        };
+        let mut package = Vec::new();
+        swf::write_swf(&header, &tags, &mut package).unwrap();
+        let (out, id) = add_label(&package, 6, "one", 3, "three", 4, &BTreeMap::from([(2, "in".to_string())]), "Move").unwrap();
+        assert_eq!(id, 7);
+        let buf = swf::decompress_swf(&out[..]).unwrap();
+        let parsed = swf::parse_swf(&buf).unwrap();
+        let sprite = |id: u16| parsed.tags.iter().find_map(|t| match t { swf::Tag::DefineSprite(s) if s.id == id => Some(s), _ => None }).unwrap();
+        let shown: Vec<Vec<(u16, u16, f64, Option<String>)>> = crate::swf_timeline::frames(&sprite(6).tags).iter().map(|f| f.iter().map(|p| (p.depth, p.char_id, p.matrix.tx, p.name.clone())).collect()).collect();
+        let held = || Some("held".to_string());
+        assert_eq!(shown, [vec![(1, 2, 9.0, None), (3, 2, 5.0, held())], vec![(1, 2, 9.0, None), (3, 4, 7.0, held()), (5, 4, 1.0, None)], vec![(1, 2, 9.0, None), (3, 7, 5.0, held())]]);
+        let labels = |s: &swf::Sprite| s.tags.iter().filter_map(|t| match t { swf::Tag::FrameLabel(l) => Some(l.label.to_string_lossy(swf::UTF_8)), _ => None }).collect::<Vec<_>>();
+        assert_eq!((sprite(6).num_frames, labels(sprite(6))), (3, vec!["one".to_string(), "two".into(), "three".into()]));
+        assert_eq!((sprite(7).num_frames, crate::swf_timeline::frames(&sprite(7).tags).len(), labels(sprite(7))), (4, 4, vec!["in".to_string()]));
+        assert!(parsed.tags.iter().any(|t| matches!(t, swf::Tag::SymbolClass(l) if l.iter().any(|l| l.id == 7 && l.class_name == "Move"))));
     }
 }

@@ -1752,7 +1752,7 @@
     const at=want?JSON.stringify(want):"off"; if(GAMEVIEW.sent===at) return; GAMEVIEW.sent=at; ipcSend("@@game:view:"+at);
   }
   window.onGameView=function(live, grid){ GAMEVIEW.live=!!live; if(live&&grid!==undefined) meltRun(grid); };
-  // DRAFT INTO LIVE. the drawing stays on the stage while the game starts. once the game's picture is under the page, the
+  // DRAFT INTO LIVE. the drawing stays on the stage, blurred, while the game starts. once the game's picture is under the page, the
   // drawing moves onto where the game stands the fighter as it fades (`grid`: where the game's own grid shows, as the app
   // read it from the frame: its middle and floor on the page and how big one of its units is; null fades it where it is)
   function meltTake(){
@@ -1768,7 +1768,7 @@
   const LIVE_STAND={ fm:-30, ssf2:-23 };      // (where Live's first fighter stands, in the game's units from the middle)
   function meltRun(grid){
     const m=GAMEVIEW.melt; if(!m||m.on) return; m.on=true; GAMEVIEW.grid=grid; if(document.hidden){ meltDrop(); return; } let to="none"; if(grid){ const t=meltTo(m.at, grid); m.el.style.transformOrigin=t.origin; to=t.to; }
-    const a=m.el.animate([{ transform:"none", opacity:1 }, { opacity:1, offset:0.35 }, { transform:to, opacity:0 }], { duration:520, easing:"cubic-bezier(.3,.7,.2,1)", fill:"forwards" });
+    const a=m.el.animate([{ transform:"none", opacity:1, filter:"blur(12px)" }, { opacity:1, filter:"blur(0)", offset:0.35 }, { transform:to, opacity:0, filter:"blur(0)" }], { duration:520, easing:"cubic-bezier(.3,.7,.2,1)", fill:"forwards" });
     a.onfinish=a.oncancel=()=>{ if(GAMEVIEW.melt===m) GAMEVIEW.melt=null; m.el.remove(); };
   }
   // and back: the drawing comes from where the game had the fighter
@@ -1907,7 +1907,7 @@
     if(on){ if(c.parentNode!==document.body){ c._home=c.parentNode; document.body.appendChild(c); } c.classList.add("over"); liveLoadPlace(); }
     else if(c._home){ c.classList.remove("over"); c._home.appendChild(c); c._home=null; }
   }
-  function liveLoadPlace(){      // (low in the part of the stage the panels leave, so the drawing stays in view until the game takes over from it)
+  function liveLoadPlace(){      // (low in the part of the stage the panels leave, clear of where the fighter is drawn)
     const c=document.querySelector(".stage-load-card.over"), st=document.querySelector(".tv-stage"); if(!c||!st) return; const r=st.getBoundingClientRect();
     const k=stageClear(); c.style.left=Math.round((r.left+k.l+r.right-k.r)/2)+"px"; c.style.top=Math.round(r.bottom-k.b-52)+"px";
   }
@@ -1962,8 +1962,9 @@
   function liveOpts(){ return { tag:liveTagOf("keyboard"), pad:liveTagOf("pad"), hud:prefGet("peptide.live.hud")!=="0", boxes:prefGet("peptide.live.boxes")==="1", foe:prefGet("peptide.live.foe")||"stand", damage:+(prefGet("peptide.live.damage")||0)||0, online:prefGet("peptide.live.online")==="1", ripple:prefGet("peptide.live.ripple")!=="0", volume:Math.max(0, Math.min(100, +(prefGet("peptide.live.volume")||100))) }; }
   function liveMute(){ const v=liveOpts().volume; if(v) prefSet("peptide.live.loud", String(v)); liveOptSet("volume", v?0:+(prefGet("peptide.live.loud")||100)); }
   function liveHudOn(){ return liveOpts().hud; }
-  // THE CONTROLS SAVED IN THE GAME: a tag picked for the keyboard is given to the game, one for the controller is read here,
-  // what each of its buttons does as the game's own controls, or (`own`) by the game, where only it can tell the buttons. none picked: the keyboard's is the game's own choice
+  // THE CONTROLS SAVED IN THE GAME: a tag picked is given to the game, for its keyboard or its controller. the controller's is
+  // read here as well, what each button does as the game's own controls, until the game has heard it itself (never where only
+  // the game can tell the buttons: `own`). none picked: both are the game's own choice
   function liveTagKey(kind){ return "peptide.live.tag."+(TRAIL.liveGame==="ssf2"?"ssf2":"fm")+"."+kind; }
   function liveTagOf(kind){ return prefGet(liveTagKey(kind))||""; }
   function liveTagSet(kind, name){ prefSet(liveTagKey(kind), name); livePadRead(); liveOptSend(); liveModalDraw(); }
@@ -1971,7 +1972,7 @@
   window.onTrailTags=function(json){ try{ TRAIL.liveTags=JSON.parse(json); }catch(x){ TRAIL.liveTags=[]; } livePadRead(); liveModalDraw(); };
   function liveTagsDraw(){
     ["keyboard", "pad"].forEach(kind=>{ const tags=(TRAIL.liveTags||[]).filter(t=>t.kind===kind), row=$("live-tag-"+kind), pick=row.querySelector("select"), now=liveTagOf(kind); row.hidden=!tags.length; row.querySelector("span").textContent=(kind==="pad"?"Controller":"Keyboard")+(TRAIL.liveGame==="ssf2"?"":" tag");
-      pick.innerHTML="<option value=''>"+(kind==="pad"&&TRAIL.liveGame!=="ssf2"?"Standard":"Game Default")+"</option>"+tags.map(t=>"<option value='"+trailEsc(t.name)+"'>"+trailEsc(t.name)+"</option>").join(""); pick.value=tags.some(t=>t.name===now)?now:""; });
+      pick.innerHTML="<option value=''>Game Default</option>"+tags.map(t=>"<option value='"+trailEsc(t.name)+"'>"+trailEsc(t.name)+"</option>").join(""); pick.value=tags.some(t=>t.name===now)?now:""; });
   }
   function liveOptSend(){ ipcSend("@@trail:live-opt:"+JSON.stringify(liveOpts())); }
   function liveOptSet(key, value){ prefSet("peptide.live."+key, typeof value==="boolean"?(value?"1":"0"):String(value)); liveOptSend(); liveStrip(); liveModalDraw(); }
@@ -1987,7 +1988,7 @@
     const rp=$("live-ripple"); rp.classList.add("two"); rp.innerHTML=card("ripple", true, "On")+card("ripple", false, "Off");
     if(document.activeElement!==$("live-damage")) $("live-damage").value=o.damage;
     liveTagsDraw();
-    $("live-keys").innerHTML=(LIVE.map||LIVE.own?LIVE_KEYS.slice(0, 1):LIVE_KEYS).map(k=>"<tr><td class='k'>"+k[0]+"</td><td>"+k[1].map(x=>"<kbd>"+x+"</kbd>").join("")+"</td><td class='k'>"+k[2]+"</td></tr>").join("");
+    $("live-keys").innerHTML=(LIVE.map||LIVE.own||TRAIL.liveGame!=="ssf2"?LIVE_KEYS.slice(0, 1):LIVE_KEYS).map(k=>"<tr><td class='k'>"+k[0]+"</td><td>"+k[1].map(x=>"<kbd>"+x+"</kbd>").join("")+"</td><td class='k'>"+k[2]+"</td></tr>").join("");
   }
   // A HIT FELT IN THE GLASS: as one lands a soft swell of light runs out from the game across the panels round it, brighter
   // the harder it hit. each panel holds its own piece of the one wave, so it passes behind nothing and spills on nothing

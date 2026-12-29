@@ -24,7 +24,7 @@ pub(super) fn config_json() -> String {
     let ssf2 = if cfg.ssf2_app.is_empty() { shown(cfg.ssf2_app()) } else { cfg.ssf2_app.clone() };
     format!(
         "{{\"configured\":{},\"currentChar\":{},\"stage\":{},\"assist\":{},\
-          \"fraymakersRoot\":{},\"fraymakersFound\":{},\"ssf2App\":{},\"ssf2Ready\":{},\
+          \"fraymakersRoot\":{},\"fraymakersFound\":{},\"bootName\":{},\"ssf2App\":{},\"ssf2Ready\":{},\
           \"outputDir\":{},\"miscSsf\":{}}}",
         cfg.configured,
         s(&cfg.char_name()),
@@ -32,6 +32,7 @@ pub(super) fn config_json() -> String {
         s(&cfg.assist()),
         s(&shown(cfg.fraymakers_root())),
         cfg.fraymakers_installed().is_some(),
+        s(&cfg.boot_name),
         s(&ssf2),
         cfg.ssf2_installed().is_some(),
         s(&cfg.output_dir().display().to_string()),
@@ -394,11 +395,12 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         let (json, px) = (json.to_string(), proxy.clone());
         thread::spawn(move || save_setup(&json, &px));
     } else if let Some((game, path)) = verb.strip_prefix("@@setup:check:").and_then(|v| v.split_once(':')) {
-        // whether what is typed in Settings holds the game, for its badge
+        // whether what is typed in Settings holds the game, for its badge, and both of its builds to pick from
         let (game, path, px) = (game.to_string(), path.to_string(), proxy.clone());
         thread::spawn(move || {
-            let found = crate::config::Config::load().holds(&game, &path);
-            let _ = px.send_event(Ev::Js(format!("window.onSetupChecked && onSetupChecked({}, {}, {found})", js_str(&game), js_str(&path))));
+            let cfg = crate::config::Config::load();
+            let (found, picks) = (cfg.holds(&game, &path), game != "ssf2" && cfg.picks_graphics(&path));
+            let _ = px.send_event(Ev::Js(format!("window.onSetupChecked && onSetupChecked({}, {}, {found}, {picks})", js_str(&game), js_str(&path))));
         });
     } else if verb == "@@setup:look" {
         // the page came back to the front with a game missing: it may have been installed meanwhile
@@ -522,6 +524,8 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         if super::EDITOR_VIEW.load(Ordering::SeqCst) { crate::game_view::stow(); }
         crate::trail_engine::live_stop();
         crate::trail_engine::live_pause(true);
+    } else if verb == "@@trail:left" {
+        crate::trail_engine::live_leave();
     } else if let Some(json) = verb.strip_prefix("@@trail:live-opt:") {
         crate::trail_engine::live_options(&serde_json::from_str(json).unwrap_or(serde_json::Value::Null));
     } else if let Some(on) = verb.strip_prefix("@@trail:live-play:") {

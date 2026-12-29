@@ -217,7 +217,9 @@ fn written<'a>(f: &Fighting<'a>, all: bool) -> Result<(native::Written, Parts<'a
     // (whether the attacks each clip shows leave their boxes' freezes unstated)
     let unstated = |a: &Value, key: &str| a.get("attackBoxes").map(|b| b.entries().to_vec()).unwrap_or_default().iter()
         .all(|(_, bx)| match bx.get(key) { Some(Value::Num(n)) => *n < 0.0 || *n == 255.0, None => true, _ => false });
-    for j in jumps.values_mut() {
+    for (class, j) in jumps.iter_mut() {
+        // (every attack the clip shows, a jab's too, whose clip is cut into animations of other names)
+        j.shield = f.pieces.iter().filter(|p| f.model.class_of(p.sym).is_some_and(|c| c.name == *class)).filter_map(|p| f.fighter.attacks.get(&p.label)).flat_map(compile::shield_stated).collect();
         let attacks: Vec<&Value> = f.pieces.iter().filter(|p| j.anims.contains(&p.fm_name)).filter_map(|p| f.fighter.attacks.get(&p.label)).collect();
         if attacks.is_empty() { continue }
         j.freeze_unstated = (attacks.iter().all(|a| unstated(a, "hitStun")), attacks.iter().all(|a| unstated(a, "selfHitStun")));
@@ -1537,8 +1539,9 @@ fn turn_by_frame(d: &serde_json::Value, anim: &serde_json::Value, layer: &str, l
 }
 
 /// the box stats this engine has no field for that the fighter's own rules judge a hit by
-/// (`fighter_rules.hx` `hits`)
-pub(crate) const BOX_RULES: [&str; 10] = ["hitLag", "bypassGrabbed", "bypassNonGrabbed", "hasEffect", "reverse_character", "poison", "poisonInterval", "poisonLength", "onlyAffectsAir", "onlyAffectsGround"];
+/// (`fighter_rules.hx` `hits`), and the shield damage a box states, which a damage its code writes
+/// later is a share of
+pub(crate) const BOX_RULES: [&str; 11] = ["shieldDamage", "hitLag", "bypassGrabbed", "bypassNonGrabbed", "hasEffect", "reverse_character", "poison", "poisonInterval", "poisonLength", "onlyAffectsAir", "onlyAffectsGround"];
 
 /// what a fighter's box metadata carries: what a box declares that this engine keeps no field for,
 /// which the fighter's rules and its own code read back
