@@ -1073,10 +1073,22 @@ impl LiveGame for Fraymakers {
     fn frames(&self, total: usize) -> usize { total + 45 }
 }
 
-/// the package a swap puts in the game
-fn swap_package(dir: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(dir.join("swap")).ok()?;
-    text.lines().next()?.split(';').find_map(|one| one.split_once('=').map(|(_, p)| PathBuf::from(p)))
+/// the files a swap puts in the game, the project's package first
+fn swap_files(dir: &Path) -> Vec<PathBuf> {
+    let text = std::fs::read_to_string(dir.join("swap")).unwrap_or_default();
+    text.lines().next().unwrap_or("").split(';').filter_map(|one| one.split_once('=').map(|(_, p)| PathBuf::from(p))).collect()
+}
+
+/// the project's package, as a swap puts it in the game
+fn swap_package(dir: &Path) -> Option<PathBuf> { swap_files(dir).into_iter().next() }
+
+/// a mark of what a swap puts in besides the package: the costume table, the game's list of its content
+fn swap_rest(dir: &Path) -> String {
+    swap_files(dir).iter().skip(1).map(|p| {
+        let mut h = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&std::fs::read(p).unwrap_or_default(), &mut h);
+        format!("{}@{:x}\n", p.display(), std::hash::Hasher::finish(&h))
+    }).collect()
 }
 
 /// what a swap names and when what it names was last written: a session started on it reads that
@@ -1162,6 +1174,8 @@ impl Ssf2 {
         let (Some(new), Ok(old)) = (swap_package(dir), std::fs::read(dir.join("started.ssf"))) else {
             return Ok(if swap_package(dir).is_none() && !dir.join("started.ssf").exists() { Some(Vec::new()) } else { None });
         };
+        // (the rest is read once, as the game starts)
+        if swap_rest(dir) != std::fs::read_to_string(dir.join("started.rest")).unwrap_or_default() { return Ok(None) }
         let new = std::fs::read(&new).map_err(|e| e.to_string())?;
         let (old, new) = (ssf2_converter::ssf::decompress(&old).map_err(|e| e.to_string())?, ssf2_converter::ssf::decompress(&new).map_err(|e| e.to_string())?);
         // (a change past the code, such as a clip set to play another way, takes a new game)
@@ -1256,6 +1270,7 @@ impl LiveGame for Ssf2 {
         let _ = std::fs::write(dir.join("swapped"), swap_said(&dir.join("swap")));
         // (and the package it started on, to tell later what has changed since)
         match swap_package(dir) { Some(p) => { let _ = std::fs::copy(p, dir.join("started.ssf")); } None => { let _ = std::fs::remove_file(dir.join("started.ssf")); } }
+        let _ = std::fs::write(dir.join("started.rest"), swap_rest(dir));
         let _ = std::fs::copy(dir.join("said"), dir.join("started.said"));
     }
     // what changed since the game started is only attack box values: each is set on the match's
@@ -2058,6 +2073,30 @@ mod tests {
         assert_eq!(written_changes(&was, &said("// hero's 2 boxes\n{ a: { hitbox1: { damage: 9, direction: -40, effect_id: \"hit 2\" } } }", 1)), None);
         assert_eq!(written_changes(&was, &said("// hero's 2 boxes\n{ a: { hitbox0: { damage: 9, power: 1, direction: -40, effect_id: \"hit 2\" } } }", 1)), None);
         assert_eq!(written_changes(&was, &said(was["a.as"]["text"].as_str().unwrap(), 2)), None);
+    }
+
+    /// a package changed past its boxes, or anything put in beside it, takes a new SSF2: the game reads both as it starts
+    #[test]
+    fn a_fighter_changed_since_ssf2_started_starts_it_again() {
+        let dir = std::env::temp_dir().join(format!("peptide-swap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [own, list] = ["peptide_rival.ssf", "DAT1.ssf"].map(|n| dir.join(n));
+        let package = test_content::Fighter::rival().package();
+        std::fs::write(&own, &package).unwrap();
+        std::fs::write(&list, "fighters: rival").unwrap();
+        std::fs::write(dir.join("swap"), crate::ssf2::swap_line(format!("peptide_rival.ssf={}", own.display()), [format!("DAT1.ssf={}", list.display())])).unwrap();
+        assert_eq!(swap_package(&dir).as_deref(), Some(own.as_path()));
+        std::fs::write(dir.join("fighters"), "rival").unwrap();
+        std::fs::write(dir.join("said"), "{}").unwrap();
+        Ssf2.started(&dir);
+        assert!(Ssf2.refreshable(&dir), "nothing changed");
+        std::fs::write(&own, test_content::music()).unwrap();
+        assert!(!Ssf2.refreshable(&dir), "the package changed");
+        std::fs::write(&own, &package).unwrap();
+        assert!(Ssf2.refreshable(&dir), "the package as it was");
+        std::fs::write(&list, "fighters: rival, another").unwrap();
+        assert!(!Ssf2.refreshable(&dir), "what is beside it changed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
