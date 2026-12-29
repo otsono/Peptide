@@ -524,6 +524,8 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         if super::EDITOR_VIEW.load(Ordering::SeqCst) { crate::game_view::stow(); }
         crate::trail_engine::live_stop();
         crate::trail_engine::live_pause(true);
+    } else if verb == "@@trail:left" {
+        crate::trail_engine::live_leave();
     } else if let Some(json) = verb.strip_prefix("@@trail:live-opt:") {
         crate::trail_engine::live_options(&serde_json::from_str(json).unwrap_or(serde_json::Value::Null));
     } else if let Some(on) = verb.strip_prefix("@@trail:live-play:") {

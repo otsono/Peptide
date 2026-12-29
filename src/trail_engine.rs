@@ -1910,10 +1910,50 @@ pub fn live_pause(on: bool) {
 #[cfg(windows)]
 pub fn live_settle() { hold().settle(); }
 
+/// the editor is left: its games are ended, each once nothing uses it, rather than kept for the next Live
+pub fn live_leave() {
+    hold().away = true;
+    UNUSED.notify_all();
+}
+
+/// how long a game nothing uses is kept for the next Live
+const KEPT: Duration = Duration::from_secs(10 * 60);
+/// a game is out of use, or the editor was left
+static UNUSED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// the games nothing uses are ended as their time is up, for as long as the app runs
+fn end_unused() {
+    let mut now = hold();
+    loop {
+        now = match now.next_over(Instant::now()) {
+            None => UNUSED.wait(now).unwrap_or_else(|e| e.into_inner()),
+            Some((_, left)) if !left.is_zero() => UNUSED.wait_timeout(now, left).unwrap_or_else(|e| e.into_inner()).0,
+            Some((dir, _)) => {
+                drop(now);
+                end_if_unused(&dir);
+                hold()
+            }
+        };
+    }
+}
+
+/// (a start asked for meanwhile either has the game already, or waits here for its end and begins another)
+fn end_if_unused(dir: &Path) {
+    let _one = GAME.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        let mut hold = hold();
+        let Some(i) = hold.unused.iter().position(|(d, _)| d == dir) else { return };
+        hold.unused.remove(i);
+        hold.let_go(&[dir.to_path_buf()]);
+    }
+    if let Some(p) = crate::session::live_pairing(dir) { crate::session::end_pairing(&p); }
+}
+
 /// which of the editor's games are in use (by their session's folder, once for each start or loop using it), whether
-/// they are to be held while they are not, and the processes held now
-struct Hold { using: Vec<PathBuf>, want: bool, held: Vec<u32> }
-static HOLD: std::sync::Mutex<Hold> = std::sync::Mutex::new(Hold { using: Vec::new(), want: false, held: Vec::new() });
+/// they are to be held while they are not, and the processes held now. those out of use, since when, and whether the
+/// editor was left
+struct Hold { using: Vec<PathBuf>, want: bool, held: Vec<u32>, unused: Vec<(PathBuf, Instant)>, away: bool }
+static HOLD: std::sync::Mutex<Hold> = std::sync::Mutex::new(Hold { using: Vec::new(), want: false, held: Vec::new(), unused: Vec::new(), away: false });
 fn hold() -> std::sync::MutexGuard<'static, Hold> { HOLD.lock().unwrap_or_else(|e| e.into_inner()) }
 
 impl Hold {
@@ -1921,6 +1961,11 @@ impl Hold {
     fn idle<'a>(&self, all: &'a [PathBuf]) -> Vec<&'a PathBuf> {
         if !self.want && self.using.is_empty() { return Vec::new(); }
         all.iter().filter(|dir| !self.using.contains(dir)).collect()
+    }
+    /// the game to be ended next, and how long it still has
+    fn next_over(&self, now: Instant) -> Option<(PathBuf, Duration)> {
+        self.unused.iter().map(|(dir, since)| (dir.clone(), if self.away { Duration::ZERO } else { KEPT.saturating_sub(now.saturating_duration_since(*since)) }))
+            .min_by_key(|(_, left)| *left)
     }
     fn settle(&mut self) {
         // (only by the app: a start from the command line ends at once, and could never let the game go again)
@@ -1951,8 +1996,9 @@ impl InUse {
     fn new(dir: &Path, cancelled: impl Fn() -> bool) -> InUse {
         let mut hold = hold();
         hold.using.push(dir.to_path_buf());
+        hold.unused.retain(|(d, _)| d != dir);
         // (Live left since this start was asked for: what that asked stands)
-        if !cancelled() { hold.want = false; }
+        if !cancelled() { (hold.want, hold.away) = (false, false); }
         hold.let_go(&[dir.to_path_buf()]);
         InUse(dir.to_path_buf())
     }
@@ -1962,6 +2008,12 @@ impl Drop for InUse {
         let mut hold = hold();
         if let Some(i) = hold.using.iter().position(|d| *d == self.0) { hold.using.remove(i); }
         if hold.want { hold.settle(); }
+        // (only by the app, as with holding: a game started from the command line stays up)
+        if INSTANCE.get().is_none() || hold.using.contains(&self.0) { return; }
+        hold.unused.push((self.0.clone(), Instant::now()));
+        static ENDS: std::sync::Once = std::sync::Once::new();
+        ENDS.call_once(|| { std::thread::spawn(end_unused); });
+        UNUSED.notify_all();
     }
 }
 
@@ -2136,9 +2188,21 @@ mod tests {
     }
 
     #[test]
+    fn a_game_nothing_uses_is_ended_after_its_time_or_at_once_when_the_editor_is_left() {
+        let (start, minute) = (Instant::now(), Duration::from_secs(60));
+        let mut hold = Hold { using: vec![], want: false, held: vec![], unused: vec![], away: false };
+        assert_eq!(hold.next_over(start), None);
+        hold.unused = vec![("a".into(), start + minute), ("b".into(), start)];
+        assert_eq!(hold.next_over(start + 3 * minute), Some(("b".into(), 7 * minute)));
+        assert_eq!(hold.next_over(start + 60 * minute).unwrap().1, Duration::ZERO);
+        hold.away = true;
+        assert_eq!(hold.next_over(start + minute).unwrap().1, Duration::ZERO);
+    }
+
+    #[test]
     fn a_game_is_held_only_while_nothing_uses_it() {
         let all = [PathBuf::from("fm"), PathBuf::from("ssf2")];
-        let mut hold = Hold { using: vec![], want: false, held: vec![] };
+        let mut hold = Hold { using: vec![], want: false, held: vec![], unused: vec![], away: false };
         // nothing asked for: both go on
         assert!(hold.idle(&all).is_empty());
         // Live left: both are held, but not one a start or an ending loop still talks to

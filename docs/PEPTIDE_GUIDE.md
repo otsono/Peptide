@@ -23,6 +23,7 @@ SDL (the default) or DirectX. it shows once the folder has both, and counts from
 - **the editor**: animations, layers, keyframes, collision boxes, palettes and scripts, with
   api completion and error checks in the code editor.
 - **Live**: plays the animation you're editing in the running game, next to the draft view.
+  the game it started closes when you leave the editor, or after ten minutes out of Live.
 - **Export / Publish**: Export (⌘/Ctrl+E) builds the project's `.fra` into the game's custom
   folder and the project's publish folders, asking first about one outside the project and the
   game. Quick Export (Ctrl+Enter, Control on a mac too) goes to every folder without asking.
