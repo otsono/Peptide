@@ -2,7 +2,7 @@ use super::*;
 
 /// the text with every comment blanked out, byte for byte, so a place found in it is the same
 /// place in the text itself.
-fn blank_comments(text: &str) -> String {
+pub(super) fn blank_comments(text: &str) -> String {
     let b = text.as_bytes();
     let mut out = b.to_vec();
     let mut i = 0;
@@ -34,7 +34,7 @@ fn with_entry_added(text: &str, entry: &str) -> Option<String> {
 }
 
 /// the text with one more item at the end of the list whose bracket is at `open`
-fn with_item_added(text: &str, code: &str, open: usize, entry: &str) -> Option<String> {
+pub(super) fn with_item_added(text: &str, code: &str, open: usize, entry: &str) -> Option<String> {
     let close = open + bracketed(code, open)?.len() - 1;
     // after the last thing written in the list (an entry, or the bracket of an empty list)
     let last = code[..close].rfind(|c: char| !c.is_whitespace())?;

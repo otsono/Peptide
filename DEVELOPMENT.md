@@ -1137,7 +1137,16 @@ the home screen's corner. playing the project:
   made like the one its menu was opened on: where that one belongs to content, the new one
   gets a manifest entry of the same type and a script for each that content names, its
   object stats copied with the new entity as their sprite and the rest empty
-  (`content_like`). on the timeline a click picks one frame and a double click the
+  (`content_like`).
+  animations go between entities by Cut, Copy and Paste in the list (the selected ones together,
+  `animCopy`, `animPaste`) or by Copy to Entity…, which also makes a new entity for them (`animSend`).
+  both are `library_op`'s `animations`: each animation has layers, keyframes and symbols of its own in the
+  other entity, a name taken there gets `_copy`, and its entries in the hitbox and animation stats
+  scripts go into the other's scripts. an entry with nowhere to go stays and is said. a copy names what it
+  copies, so a paste has it as it is by then. the scripts and trails that name an animation are left alone.
+  a new entity made this way is art alone (`VFX`). an SSF2 package takes a new animation only as a label of
+  its fighter, so there it is copies into the fighter's entity only (`animationsAnywhere`).
+  on the timeline a click picks one frame and a double click the
   whole keyframe with the frames it holds, cmd adds a keyframe to the
   picked and shift takes the run from the last one picked. they copy and paste in at the
   playhead (cmd/ctrl + C, V; with shift the paste takes the place of as many frames), change

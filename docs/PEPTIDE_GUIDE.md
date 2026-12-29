@@ -22,6 +22,11 @@ SDL (the default) or DirectX. it shows once the folder has both, and counts from
   SSF2 → FM (convert a `.ssf` into a Fraymakers project).
 - **the editor**: animations, layers, keyframes, collision boxes, palettes and scripts, with
   api completion and error checks in the code editor.
+  right-click animations to cut, copy or paste them into another entity, or to copy them to a new one
+  (shift or ⌘/Ctrl-click picks several). their hitbox and animation stats go with them where the other
+  entity has stats scripts. a new one is art alone, so they stay behind. frame scripts come as they
+  are, so check any that call their old entity's code. in an SSF2 project animations can only be
+  copied into the fighter.
 - **Live**: plays the animation you're editing in the running game, next to the draft view.
   the game it started closes when you leave the editor, or after ten minutes out of Live.
 - **Export / Publish**: Export (⌘/Ctrl+E) builds the project's `.fra` into the game's custom

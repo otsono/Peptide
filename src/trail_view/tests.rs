@@ -204,10 +204,146 @@ fn what_is_kept_by_an_animations_name_follows_it() {
     assert!(copied.contains("\tjab2: { hitbox0: { damage: 3 } },\n\tjab3: { hitbox0: { damage: 3 } },\n\t\"dash\""));
     let last = keyed_field(stats, "duplicate", "dash", "roll").unwrap();
     assert!(last.contains("\t\"dash\": { },\n\t\"roll\": { }\n}"));
+    // a comment after the last one is not its own: a copy leaves it, and so does a delete
+    let noted = "{\n\tjab: { a: 1 } // last\n\t/* unused: { a: 2 } */\n}\n";
+    assert_eq!(keyed_field(noted, "duplicate", "jab", "poke").unwrap(), "{\n\tjab: { a: 1 },\n\tpoke: { a: 1 } // last\n\t/* unused: { a: 2 } */\n}\n");
+    assert!(keyed_field(noted, "delete", "jab", "").unwrap().contains("unused: { a: 2 }"));
+    assert_eq!(field_added("{ fly: { a: 1 } }", "jab", ": { a: 3 }").unwrap().replace(char::is_whitespace, ""), "{fly:{a:1},jab:{a:3}}");
+    assert_eq!(field_added("// none yet\n{\n\t// here\n}\n", "up tilt", ": { a: 3 }").unwrap(), "// none yet\n{\n\t\"up tilt\": { a: 3 }\n\t// here\n}\n");
+    assert!(field_added("var light = { a: 1 };\n{\n}\n", "jab", ": { a: 3 }").is_none() && field_added("// nothing", "jab", ": {}").is_none());
     assert_eq!(keyed_field(stats, "delete", "jab2", "").unwrap(), stats.replace("\n\tjab2: { hitbox0: { damage: 3 } },", ""));
     assert_eq!(keyed_field(stats, "delete", "dash", "").unwrap(), stats.replace(",\n\t\"dash\": { }", ""));
     let list = "exports.trails = [ { move: \"jab1\", mode: A }, { move:'jab1' }, { move: \"jab12\" }, { remove: \"jab1\" } ];";
     assert_eq!(trail_moves_renamed(list, "jab1", "poke"), "exports.trails = [ { move: \"poke\", mode: A }, { move:'poke' }, { move: \"jab12\" }, { remove: \"jab1\" } ];");
+}
+
+/// a fighter and a projectile, each with stats scripts, and an effect that has none
+fn two_with_stats(name: &str) -> (PathBuf, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("peptide-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("library/entities")).unwrap();
+    std::fs::create_dir_all(dir.join("library/scripts")).unwrap();
+    let write = |rel: &str, text: &str| std::fs::write(dir.join("library").join(rel), text).unwrap();
+    let mut content = Vec::new();
+    for (id, hit, anim) in [("hero", "{\n\tjab: {\n\t\thitbox0: { damage: 4 } // a poke\n\t},\n\t\"up tilt\": { hitbox0: { damage: 6 } }\n}\n", "{\n\tjab: { endType: 1 },\n\tidle: { endType: 2 }\n}\n"), ("shot", "{\n}\n", "{\n\tidle: { endType: 3 } // last\n}\n")] {
+        for (role, text) in [("Stats", format!("{{ spriteContent: self.getResource().getContent(\"{id}\") }}")), ("HitboxStats", hit.to_string()), ("AnimationStats", anim.to_string())] {
+            write(&format!("scripts/{id}{role}.hx"), &text);
+            write(&format!("scripts/{id}{role}.hx.meta"), &format!(r#"{{"guid":"{id}{role}","id":"{id}{role}","language":"hscript"}}"#));
+        }
+        content.push(json!({ "id": id, "type": "projectile", "objectStatsId": format!("{id}Stats"), "hitboxStatsId": format!("{id}HitboxStats"), "animationStatsId": format!("{id}AnimationStats") }));
+    }
+    write("manifest.json", &json!({ "resourceId": "hero", "content": content }).to_string());
+    let image = |id: &str, keys: &[&str]| json!({ "$id": id, "keyframes": keys, "name": "Image", "type": "IMAGE" });
+    let key = |id: &str, symbol: &str| json!({ "$id": id, "length": 2, "symbol": symbol, "type": "IMAGE" });
+    let anim = |id: &str, name: &str, layers: &[&str]| json!({ "$id": id, "name": name, "layers": layers, "pluginMetadata": {} });
+    let palette = json!({ "paletteCollection": "colors", "paletteMap": "base" });
+    let hero = json!({ "id": "hero", "guid": "hero-guid", "export": true, "paletteMap": palette, "tags": [], "pluginMetadata": { "p": { "objectType": "CHARACTER" } },
+        "animations": [anim("a1", "idle", &["l1"]), anim("a2", "jab", &["l2", "l3"]), anim("a3", "up tilt", &["l4"])],
+        "layers": [image("l1", &["k1"]), image("l2", &["k2", "k3"]), json!({ "$id": "l3", "keyframes": ["k4"], "name": "Scripts", "type": "FRAME_SCRIPT" }), image("l4", &["k5"])],
+        "keyframes": [key("k1", "s1"), key("k2", "s2"), key("k3", "s2"), json!({ "$id": "k4", "length": 4, "code": "self.pause();", "type": "FRAME_SCRIPT" }), key("k5", "s1")],
+        "symbols": [{ "$id": "s1", "imageAsset": "pic1", "x": 1 }, { "$id": "s2", "imageAsset": "pic2", "x": 2 }] });
+    let shot = json!({ "id": "shot", "guid": "shot-guid", "export": true, "paletteMap": palette, "tags": [], "pluginMetadata": { "p": { "objectType": "PROJECTILE" } },
+        "animations": [anim("b1", "idle", &[])], "layers": [], "keyframes": [], "symbols": [] });
+    let art = json!({ "id": "art", "guid": "art-guid", "export": true, "paletteMap": { "paletteCollection": null, "paletteMap": null }, "tags": [], "pluginMetadata": { "p": { "objectType": "VFX" } }, "animations": [], "layers": [], "keyframes": [], "symbols": [] });
+    for (file, e) in [("Hero", hero), ("Shot", shot), ("Art", art)] { write(&format!("entities/{file}.entity"), &serde_json::to_string_pretty(&e).unwrap()); }
+    let project = dir.join("hero.fraytools");
+    std::fs::write(&project, "{}").unwrap();
+    (dir, project)
+}
+
+/// what an animation shows, with no ids: each layer's name and kind, and its keyframes with the symbol each shows
+fn shown_by(entity: &Value, name: &str) -> Value {
+    let one = |list: &str, id: &Value| entity[list].as_array().unwrap().iter().find(|x| x["$id"] == *id).cloned().unwrap_or(Value::Null);
+    let anim = entity["animations"].as_array().unwrap().iter().find(|a| a["name"] == name).unwrap_or_else(|| panic!("no {name}"));
+    anim["layers"].as_array().unwrap().iter().map(|l| {
+        let l = one("layers", l);
+        assert!(l.is_object(), "{name} names a layer the entity has");
+        json!([l["name"], l["type"], l["keyframes"].as_array().unwrap().iter().map(|k| {
+            let k = one("keyframes", k);
+            let mut s = if k["symbol"].is_string() { one("symbols", &k["symbol"]) } else { Value::Null };
+            if let Some(o) = s.as_object_mut() { o.remove("$id"); }
+            json!([k["length"], k["code"], s])
+        }).collect::<Vec<_>>()])
+    }).collect()
+}
+
+#[test]
+fn animations_go_from_one_entity_to_another() {
+    let (dir, project) = two_with_stats("across");
+    let entity = |file: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(dir.join(format!("library/entities/{file}.entity"))).unwrap()).unwrap() };
+    let script = |file: &str| std::fs::read_to_string(dir.join(format!("library/scripts/{file}.hx"))).unwrap();
+    let files = || { let mut all = Vec::new(); every_file(&dir.join("library"), &mut all); all.into_iter().map(|p| (p.clone(), std::fs::read(p).unwrap())).collect::<BTreeMap<_, _>>() };
+    let names = |e: &Value| e["animations"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let count = |e: &Value| ["layers", "keyframes", "symbols"].map(|l| e[l].as_array().unwrap().len());
+    let (hero, before) = (entity("Hero"), files());
+
+    // copied: the first entity is not touched, and one whose name is taken gets another
+    let said = library_op(&project, &json!({ "op": "animations", "entity": "Hero", "names": ["idle", "jab"], "into": "Shot" })).unwrap();
+    assert!(said.contains("copied 2 animations to Shot") && said.contains("idle as idle_copy") && !said.contains("palette") && !said.contains("stayed"), "{said}");
+    let shot = entity("Shot");
+    assert_eq!((entity("Hero"), names(&shot)), (hero.clone(), vec!["idle".to_string(), "idle_copy".into(), "jab".into()]));
+    assert_eq!((shown_by(&shot, "idle_copy"), shown_by(&shot, "jab")), (shown_by(&hero, "idle"), shown_by(&hero, "jab")));
+    // (two frames of the jab show one symbol, and so do its copy's)
+    assert_eq!(count(&shot), [3, 4, 2]);
+    let theirs = serde_json::to_string(&hero).unwrap();
+    for list in ["animations", "layers", "keyframes", "symbols"] { for x in shot[list].as_array().unwrap() { assert!(!theirs.contains(&format!("{}", x["$id"])), "an id of the first entity's in the second: {x}"); } }
+    // its stats came too, under the names the copies have there
+    assert_eq!(script("shotHitboxStats"), "{\n\tjab: {\n\t\thitbox0: { damage: 4 } // a poke\n\t}\n}\n");
+    assert_eq!(script("shotAnimationStats"), "{\n\tidle: { endType: 3 },\n\tidle_copy: { endType: 2 },\n\tjab: { endType: 1 } // last\n}\n");
+    assert_eq!(script("heroHitboxStats").as_bytes(), before[&dir.join("library/scripts/heroHitboxStats.hx")]);
+
+    // one undo takes all of it back
+    let trash = super::staged::trash_list(&dir);
+    library_op(&project, &json!({ "op": "undo", "stamp": trash[0]["stamp"] })).unwrap();
+    assert_eq!(files(), before);
+
+    // moved: gone from the first with what only it used, and its stats with it (the picture idle shares stays)
+    let said = library_op(&project, &json!({ "op": "animations", "entity": "Hero", "names": ["jab", "up tilt"], "into": "Shot", "move": true })).unwrap();
+    assert!(said.contains("moved 2 animations to Shot"), "{said}");
+    let (left, shot) = (entity("Hero"), entity("Shot"));
+    assert_eq!((names(&left), count(&left), shown_by(&left, "idle")), (vec!["idle".to_string()], [1, 1, 1], shown_by(&hero, "idle")));
+    assert_eq!((shown_by(&shot, "jab"), shown_by(&shot, "up tilt")), (shown_by(&hero, "jab"), shown_by(&hero, "up tilt")));
+    assert_eq!((script("heroHitboxStats").replace(char::is_whitespace, ""), script("heroAnimationStats")), ("{}".to_string(), "{\n\tidle: { endType: 2 }\n}\n".to_string()));
+    assert_eq!(script("shotHitboxStats"), "{\n\tjab: {\n\t\thitbox0: { damage: 4 } // a poke\n\t},\n\t\"up tilt\": { hitbox0: { damage: 6 } }\n}\n");
+    library_op(&project, &json!({ "op": "undo", "stamp": super::staged::trash_list(&dir)[0]["stamp"] })).unwrap();
+    assert_eq!(files(), before);
+
+    // to a new entity: art alone, in the first one's colors. it has no stats, so the ones there are stay where they are
+    let said = library_op(&project, &json!({ "op": "animations", "entity": "Hero", "names": ["jab"], "make": "library/entities/fx/Slash.entity", "move": true })).unwrap();
+    assert!(said.contains("moved jab to Slash") && said.contains("hitbox stats and animation stats stayed with Hero"), "{said}");
+    let made = entity("fx/Slash");
+    assert!(made["id"] == "Slash" && made["guid"] != hero["guid"] && made["paletteMap"] == hero["paletteMap"] && made["pluginMetadata"]["p"]["objectType"] == "VFX", "{made}");
+    assert_eq!((names(&made), shown_by(&made, "jab"), names(&entity("Hero"))), (vec!["jab".to_string()], shown_by(&hero, "jab"), vec!["idle".to_string(), "up tilt".into()]));
+    assert_eq!((script("heroHitboxStats").as_bytes(), std::fs::read(dir.join("library/manifest.json")).unwrap()), (&before[&dir.join("library/scripts/heroHitboxStats.hx")][..], before[&dir.join("library/manifest.json")].clone()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn animations_pasted_where_they_are_or_cannot_go() {
+    let (dir, project) = two_with_stats("across-refused");
+    let op = |more: Value| { let mut o = json!({ "op": "animations", "entity": "Hero", "names": ["jab"] }); for (k, v) in more.as_object().unwrap() { o[k] = v.clone(); } library_op(&project, &o) };
+    // into its own entity a copy is one more, under a name of its own, stats and all; there is nowhere to move it
+    op(json!({ "into": "Hero" })).unwrap();
+    op(json!({ "into": "Hero" })).unwrap();
+    let hero: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("library/entities/Hero.entity")).unwrap()).unwrap();
+    assert_eq!(hero["animations"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect::<Vec<_>>(), ["idle", "jab", "up tilt", "jab_copy", "jab_copy2"]);
+    assert_eq!((shown_by(&hero, "jab_copy2"), std::fs::read_to_string(dir.join("library/scripts/heroHitboxStats.hx")).unwrap().matches("damage: 4").count()), (shown_by(&hero, "jab"), 3));
+    // another palette is said
+    assert!(op(json!({ "into": "Art" })).unwrap().contains("Art uses another palette"));
+    let was = std::fs::read(dir.join("library/entities/Hero.entity")).unwrap();
+    for (more, why) in [(json!({ "into": "Hero", "move": true }), "already"), (json!({ "into": "Nobody" }), "no entity"), (json!({ "into": "Shot", "names": ["jab", "nope"], "move": true }), "nope"), (json!({ "into": "Shot", "names": [] }), "picked"),
+        (json!({ "make": "library/entities/Shot.entity" }), "already there"), (json!({ "make": "library/entities/Shot.hx" }), ".entity"), (json!({ "make": "../Out.entity" }), "")] {
+        let said = op(more.clone()).unwrap_err();
+        assert!(said.contains(why), "{more}: {said}");
+    }
+    assert_eq!(std::fs::read(dir.join("library/entities/Hero.entity")).unwrap(), was);
+    // a script two entities read keeps what a move would take from it
+    let manifest = std::fs::read_to_string(dir.join("library/manifest.json")).unwrap();
+    std::fs::write(dir.join("library/manifest.json"), manifest.replace("shotHitboxStats", "heroHitboxStats")).unwrap();
+    let hits = std::fs::read(dir.join("library/scripts/heroHitboxStats.hx")).unwrap();
+    op(json!({ "into": "Shot", "move": true })).unwrap();
+    assert_eq!(std::fs::read(dir.join("library/scripts/heroHitboxStats.hx")).unwrap(), hits);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -223,6 +359,14 @@ fn animations_are_made_copied_renamed_and_deleted() {
     let key = e["keyframes"].as_array().unwrap().iter().find(|k| k["$id"] == layer["keyframes"][0]).unwrap();
     assert!(key["$id"] != "k" && key["symbol"] != "s" && key["length"] == 4);
     assert_eq!(e["symbols"].as_array().unwrap().iter().find(|s| s["$id"] == key["symbol"]).unwrap()["x"], 3);
+    // (and what its layers say of each other is said of the copies)
+    let mut masked = json!({ "animations": [{ "$id": "a", "name": "idle", "layers": ["l", "m"] }], "keyframes": [], "symbols": [],
+        "layers": [{ "$id": "l", "keyframes": [], "pluginMetadata": { "p": { "maskedBy": "m", "shadowLayerIds": ["m", "elsewhere"] } } }, { "$id": "m", "keyframes": [] }] });
+    animation_op(&mut masked, &json!({ "do": "duplicate", "name": "idle", "to": "walk" })).unwrap();
+    let ids = masked["animations"][1]["layers"].clone();
+    let copy = masked["layers"].as_array().unwrap().iter().find(|l| l["$id"] == ids[0]).unwrap();
+    assert_eq!(copy["pluginMetadata"]["p"], json!({ "maskedBy": ids[1], "shadowLayerIds": [ids[1], "elsewhere"] }));
+    assert!(masked["layers"].as_array().unwrap().iter().any(|l| l["$id"] == ids[1]) && masked["layers"][0]["pluginMetadata"]["p"]["maskedBy"] == "m");
     assert!(animation_op(&mut e, &json!({ "do": "rename", "name": "walk", "to": "idle" })).is_err());
     animation_op(&mut e, &json!({ "do": "rename", "name": "walk", "to": "run" })).unwrap();
     animation_op(&mut e, &json!({ "do": "new", "name": "jump" })).unwrap();

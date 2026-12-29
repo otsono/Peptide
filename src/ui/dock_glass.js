@@ -300,16 +300,18 @@
     if(node){ const path=node.dataset.path, folder=node.classList.contains("tv-folder");
       const into=folder?path:path.split("/").slice(0, -1).join("/"), stem=node.dataset.kind==="entity"?edEntKey(path):null, wears=stem&&!edIsStage(stem)&&edEntityPalette(stem).collection;
       return [{ title:path.split("/").pop() }, folder?{ label:TRAIL.tree[path]?"Collapse":"Expand", act:()=>trailFold(path) }:{ label:"Open", act:()=>trailOpenFile(path, node.dataset.kind) },
-        wears?{ label:"Edit Palette", act:()=>palOpenFor(stem) }:null,
+        wears?{ label:"Edit Palette", act:()=>palOpenFor(stem) }:null, stem&&animHeld()?{ label:"Paste Animations", off:!animCanPaste(stem), act:()=>animPaste(stem) }:null,
         { sep:1 },
         { label:"New Script…", act:()=>libNew(into, false) }, { label:stem?"New Entity Like This…":"New Entity…", act:()=>entityNew(into, stem) }, { label:"New Folder…", act:()=>libNew(into, true) }, { label:"Import…", act:()=>libOp({ op:"import", into:into }) }, { sep:1 },
         { label:"Rename…", off:path==="library", act:()=>libRename(path) }, { label:"Delete…", danger:true, off:path==="library", act:()=>libDelete(path) }, { sep:1 }, { label:"Undo Library Change…", act:()=>trashOpen(e, false) }, { label:"Restore from Trash…", act:()=>trashOpen(e, true) }, { sep:1 }, { label:"Copy Path", act:()=>ctxCopy(path) }, libViewItem()]; }
     if(t.closest("#trail-tree")&&d) return [{ label:"New Script…", act:()=>libNew("library/scripts", false) }, { label:"New Entity…", act:()=>entityNew("library/entities", null) }, { label:"New Folder…", act:()=>libNew("library", true) }, { label:"Import…", act:()=>libOp({ op:"import", into:"library" }) }, { sep:1 }, { label:"Undo Library Change…", act:()=>trashOpen(e, false) }, { label:"Restore from Trash…", act:()=>trashOpen(e, true) }, { sep:1 }, libViewItem()];
     const item=t.closest(".tv-item");
     if(item){ const name=item.dataset.name;
-      return [{ title:name }, { label:"Open", act:()=>edOpenAnim(TRAIL.entityOpen||TRAIL.home, name) }, { sep:1 },
-        { label:"New Animation…", act:()=>animOp("new") }, { label:"Duplicate…", act:()=>animOp("duplicate", name) }, { label:"Rename…", act:()=>animOp("rename", name) }, { label:"Delete…", danger:true, act:()=>animOp("delete", name) }, { sep:1 }, { label:"Copy Name", act:()=>ctxCopy(name) }]; }
-    if(t.closest("#trail-lib")&&d) return [{ label:"New Animation…", act:()=>animOp("new") }];
+      const names=animPicked(name), stem=TRAIL.entityOpen||TRAIL.home, K=APP_MAC?"⌘":"Ctrl+";
+      return [{ title:animCalled(names) }, { label:"Open", act:()=>edOpenAnim(stem, name) }, { sep:1 },
+        { label:"Cut", hint:K+"X", off:!edCan("animationsAnywhere"), act:()=>animCopy(names, true) }, { label:"Copy", hint:K+"C", act:()=>animCopy(names) }, { label:"Paste", hint:K+"V", off:!animCanPaste(stem), act:()=>animPaste(stem) }, { sep:1 },
+        { label:"New Animation…", act:()=>animOp("new") }, { label:"Duplicate…", act:()=>animOp("duplicate", name) }, { label:"Copy to Entity…", off:!animTargets().length&&!edCan("animationsAnywhere"), act:()=>animSend(name) }, { label:"Rename…", act:()=>animOp("rename", name) }, { label:"Delete…", danger:true, act:()=>animOp("delete", name) }, { sep:1 }, { label:"Copy Name", act:()=>ctxCopy(name) }]; }
+    if(t.closest("#trail-lib")&&d) return [{ label:"New Animation…", act:()=>animOp("new") }, { label:"Paste", hint:APP_MAC?"⌘V":"Ctrl+V", off:!animCanPaste(TRAIL.entityOpen||TRAIL.home), act:()=>animPaste() }];
     const row=t.closest("#trail-vars tr[data-name]");
     if(row&&now&&now.entry){ const input=row.querySelector("input, select"), key=input&&input.dataset.key, own=row.classList.contains("own");
       if(key) return [{ title:key }, { label:"Reset to Default", off:!own||key==="mode", act:()=>trailSetVar(key, "") }, { label:"Copy Value", act:()=>ctxCopy(input.value) }, { label:"Copy Name", act:()=>ctxCopy(key) }, row.title?{ sep:1 }:null, row.title?{ label:row.title, off:true }:null]; }
@@ -347,6 +349,7 @@
   function trailSaid(how){ if(how.exportError) trailFail((how.saved?"saved, but the export failed: ":"the export failed: ")+how.exportError); else toast(how.exported||"Saved", "ok"); }
   // (`from`: the project it was asked for, and whether what failed was a save or an export)
   window.onTrailViewError = function(msg, from){
+    if(TRAIL.putWas){ const w=TRAIL.putWas; TRAIL.putWas=null; TRAIL.also=w.also; TRAIL.seq=w.seq; TRAIL.anim=w.anim; ED.anims=w.held; trailLibrary(); trailDraw(); peerSoon(); }
     const save=!!(from&&from.save), changed="changed on disk: ", exp=TRAIL.liveAfter;
     if(save&&(!TRAIL.data||TRAIL.data.path!==from.project)){ toast("error: "+msg, "err"); return false; }
     TRAIL.kitWait=null; TRAIL.newWait=false; TRAIL.clipThen=null; TRAIL.clipSel=null; if(!save){ trailFail("error: "+msg); return; }
@@ -389,7 +392,7 @@
     // (and the editor plays at the project's own rate: an SSF2 project's is its package's)
     { const fps=+data.fps||60; if(TRAIL.fps!==fps){ TRAIL.fps=TRAIL.rate=fps; const r=$("trail-rate"); if(r) r.textContent=TRAIL.rate+" fps"; } }
     { const k=$("ed-kind"); if(k){ k.textContent=data.native==="ssf2"?"SSF2":"Fraymakers"; k.className="ed-kind "+TRAIL.liveGame; } }
-    TRAIL.home=trailHomeOf(data); recentAdd(data.path); tintFrom(data.path); setTimeout(()=>{ homeDraw(); trailEmptyDraw(); appTitle(); dropWantNow(); }, 0); if(!keep){ TRAIL.entityOpen=null; TRAIL.fileSel=null; TRAIL.docs={}; TRAIL.stamps={}; ED.statAsked={}; }
+    { const was=TRAIL.home; TRAIL.home=keep&&(data.entities||[]).some(e=>e.file===was)?was:trailHomeOf(data); TRAIL.putWas=null; } recentAdd(data.path); tintFrom(data.path); setTimeout(()=>{ homeDraw(); trailEmptyDraw(); appTitle(); dropWantNow(); }, 0); if(!keep){ TRAIL.entityOpen=null; TRAIL.fileSel=null; TRAIL.docs={}; TRAIL.stamps={}; ED.statAsked={}; }
     // (a file saved from here now reads as it was saved. one the save changed in other ways, a trail in its list, is read
     // again, and a text edited since over what it held before keeps its old stamp: the save of that asks)
     if(sent) sent.paths.forEach(p=>{ const whole=sent.edits["file:"+p], old=TRAIL.docs[p]!==undefined&&(whole===undefined||(p===data.script&&Object.keys(sent.edits).some(k=>k.indexOf("entry:")===0||k==="looks"||k==="defaults")));
@@ -449,7 +452,7 @@
   function trailFillPickers(){ trailTree(); trailLibrary(); }
   // the library: every animation of the fighter, the ones with trails counted. one click opens it
   // the fighter's own entity: the one the listed trails' animations are in (its animations go by their plain names)
-  function trailHomeOf(d){ const e=(d.entries||[])[0], m=e&&d.moves[e.move]; if(m&&m.entity) return m.entity;
+  function trailHomeOf(d){ const e=(d.entries||[])[0], m=e&&d.moves[e.move], is=f=>(d.entities||[]).some(x=>x.file===f&&x.kind==="CHARACTER"); if(m&&m.entity&&(is(m.entity)||!(d.entities||[]).some(x=>x.kind==="CHARACTER"))) return m.entity;
     // (else the fighter, else the entity of the kind the manifest's content is first declared as, a stage's own before its menu art, else the first)
     let first=null; try{ const c=(JSON.parse(d.manifestText||"null")||{}).content; first=c&&c[0]&&String(c[0].type||"").toUpperCase(); }catch(x){}
     const ents=d.entities||[], c=ents.find(x=>x.kind==="CHARACTER")||(first&&ents.find(x=>x.kind===first))||ents.find(x=>x.kind)||ents[0]; return c?c.file:null; }
@@ -1951,7 +1954,7 @@ void main(){
   function peerOwns(id){ return PEER.pane?PEER.pane===id:!PEER.win[id]; }     // (is that panel shown in THIS window)
   function peerState(){             // what the editor is on, as the other windows need it
     return { entry:TRAIL.entry, anim:TRAIL.anim||null, frame:TRAIL.frame, also:TRAIL.also||[], entityOpen:TRAIL.entityOpen||null, fileSel:TRAIL.fileSel||null, code:TRAIL.code, run:TRAIL.run, grid:TRAIL.grid,
-      most:TRAIL.most||0, hidden:TRAIL.hidden||{}, sel:ED.sel||null, open:ED.open||{}, tabs:TRAIL.tabs||null, edits:TRAIL.edits||{}, ops:ED.ops||{}, shapes:edShapesNow(), tops:ED.tops||{}, typed:PEER.pane==="script"?codeTyped():undefined, clip:ED.clip||null, rows:peerOwns("script")?(HX.rows||null):undefined, vx:TRAIL.vx||0, vy:TRAIL.vy||0 };
+      most:TRAIL.most||0, hidden:TRAIL.hidden||{}, sel:ED.sel||null, open:ED.open||{}, tabs:TRAIL.tabs||null, edits:TRAIL.edits||{}, ops:ED.ops||{}, shapes:edShapesNow(), tops:ED.tops||{}, typed:PEER.pane==="script"?codeTyped():undefined, clip:ED.clip||null, anims:ED.anims||null, rows:peerOwns("script")?(HX.rows||null):undefined, vx:TRAIL.vx||0, vy:TRAIL.vy||0 };
   }
   function peerSoon(){ if(!peerAny()||window.__peerQuiet) return; clearTimeout(PEER.soon); PEER.soon=setTimeout(peerTell, 0); }
   function peerTell(all){          // say what changed since the last telling (all: everything, to a window just opened)
@@ -1964,7 +1967,7 @@ void main(){
     if(had.typed&&!PEER.pane){ PEER.typed=st.typed; if(Object.keys(st).length===1) return; }      // (typed in the Script window and not run: unsaved work like the rest)
     if(had.ops) edTake(st.ops); if(had.shapes) edShapesTake(st.shapes); if(had.tops) ED.tops=st.tops; if(had.edits) editsTake(st.edits);
     ["entry","anim","frame","also","entityOpen","fileSel","code","run","grid","most","hidden","open","tabs","vx","vy"].forEach(k=>{ if(had[k]) TRAIL[k]=st[k]; });
-    if(had.open) ED.open=st.open; if(had.sel) ED.sel=st.sel; if(had.clip) ED.clip=st.clip; if(had.rows){ HX.rowsPeer=st.rows; if(!peerOwns("script")){ hxRowsDraw(st.rows); if(!PEER.pane) hxConsoleAuto(st.rows?hxErrSig(st.rows.errs?[String(st.rows.errs)]:[], st.rows.game):""); } }
+    if(had.open) ED.open=st.open; if(had.sel) ED.sel=st.sel; if(had.clip) ED.clip=st.clip; if(had.anims){ ED.anims=st.anims; trailLibrary(); } if(had.rows){ HX.rowsPeer=st.rows; if(!peerOwns("script")){ hxRowsDraw(st.rows); if(!PEER.pane) hxConsoleAuto(st.rows?hxErrSig(st.rows.errs?[String(st.rows.errs)]:[], st.rows.game):""); } }
     if(!TRAIL.data) return;
     if(had.edits||had.ops||had.shapes||had.run||had.entry||had.anim){ TRAIL.sims={}; } if(had.edits||had.tops){ palRetint(); palDraw(); }
     if(had.entityOpen||had.fileSel||had.also||had.entry||had.anim){ trailTree(); trailLibrary(); }

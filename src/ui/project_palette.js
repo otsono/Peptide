@@ -897,8 +897,9 @@
     $("trail-lib-of").textContent=stem&&!home?stem:"";
     if(home) (d.entries||[]).forEach((e, i)=>{ if(!entryGone(i)) count[e.move]=(count[e.move]||0)+1; });
     const names=((entity&&entity.animations)||[]).slice(); Object.keys(count).forEach(n=>{ if(names.indexOf(n)<0) names.unshift(n); });
+    const held=animHeld(), cut=held&&held.cut&&held.entity===stem?held:null;
     const seq=(TRAIL.seq||[]).length>1?TRAIL.seq:[], show=names.filter(n=>!want||n.toLowerCase().indexOf(want)>=0), item=n=>
-      "<button class='tv-item"+(now&&now.name===key(n)?" on":"")+(seq.indexOf(key(n))>=0?" in-seq":"")+"' data-name=\""+trailEsc(n).replace(/"/g,"&quot;")+"\" onclick='edListPick(event, this.dataset.name)'><span class='nm'>"+trailEsc(n)+"</span>"+(seq.indexOf(key(n))>=0?"<span class='seq-n'>"+(seq.indexOf(key(n))+1)+"</span>":"")+"</button>";
+      "<button class='tv-item"+(now&&now.name===key(n)?" on":"")+(seq.indexOf(key(n))>=0?" in-seq":"")+(cut&&cut.names.indexOf(n)>=0?" cut":"")+"' data-name=\""+trailEsc(n).replace(/"/g,"&quot;")+"\" onclick='edListPick(event, this.dataset.name)'><span class='nm'>"+trailEsc(n)+"</span>"+(seq.indexOf(key(n))>=0?"<span class='seq-n'>"+(seq.indexOf(key(n))+1)+"</span>":"")+"</button>";
     // the ones with trails first, then all of them in the entity's own order
     const was=box.scrollTop;
     box.innerHTML=show.map(item).join("")
@@ -1315,6 +1316,7 @@
       add("Project", "Publish", ()=>appGuard(()=>runPack(d.path))); add("Project", "Validate Project", ()=>projectValidate()); add("Project", "Reload", ()=>appGuard(trailReload)); add("Project", "Project Settings…", ()=>projOpen()); add("Project", "Versions…", ()=>{ projOpen(); psetHistLoad(); });
       add("Edit", "Undo", ()=>histUndo(), k+"Z"); add("Edit", "Redo", ()=>histRedo(), APP_MAC?"⇧⌘Z":"Ctrl+Y");
       if(ED.sel&&ED.sel.kind==="layer"){ add("Edit", "Duplicate Layer", ()=>edLayerDuplicate(ED.sel.id)); add("Edit", "Center on Origin", ()=>edCenterOrigin()); }
+      const open=animOpenName(); if(open&&(animTargets().length||edCan("animationsAnywhere"))) add("Edit", "Copy "+open+" to Entity…", ()=>{ showScreen("trail"); animSend(open); });
       if(HIST.at>0) add("Edit", "Undo History", ()=>histMenu($("hist-undo")));
       Object.keys(DK.panes).forEach(id=>add("Panels", (dkState().hidden[id]?"Show ":"Hide ")+DK.panes[id], ()=>{ showScreen("trail"); dkToggle(id); }));
       add("Panels", "Reset Panels", ()=>{ showScreen("trail"); dkReset(); });
@@ -1449,12 +1451,68 @@
   // an entity's animations, made, copied, renamed and deleted in its file (the one open in the Animations tab), and a new entity
   function animOp(what, name){
     const d=TRAIL.data; if(!d) return; const stem=TRAIL.entityOpen||TRAIL.home, key=n=>stem===TRAIL.home?n:stem+"::"+n;
-    const go=op=>{ if(name){ TRAIL.also=TRAIL.also.filter(a=>a!==stem+"::"+name&&a!==name); if(what!=="duplicate"&&TRAIL.anim===key(name)) TRAIL.anim=what==="rename"?key(op.to):null; if(what==="rename"&&TRAIL.also.indexOf(stem+"::"+op.to)<0) TRAIL.also.push(stem+"::"+op.to); }
+    const go=op=>{ if(name){ TRAIL.also=TRAIL.also.filter(a=>a!==stem+"::"+name&&a!==name); if(what!=="duplicate"&&TRAIL.anim===key(name)) TRAIL.anim=what==="rename"?key(op.to):null; if(what==="rename"&&ED.anims&&ED.anims.entity===stem) ED.anims.names=ED.anims.names.map(n=>n===name?op.to:n); if(what==="rename"&&TRAIL.also.indexOf(stem+"::"+op.to)<0) TRAIL.also.push(stem+"::"+op.to); }
       TRAIL.libShown=null; libOp(Object.assign({ op:"animation", entity:stem, do:what }, op)); };
     if(what==="delete"){ const used=(d.entries||[]).some(e=>e.move===name)&&stem===TRAIL.home;
       appAsk("Delete "+name+"?", (used?"A trail uses it. ":"")+"It moves to the project's .peptide-trash folder.", [{ label:"Cancel", quiet:true }, { label:"Delete", primary:true, act:()=>go({ name:name }) }]); return; }
     appPrompt(what==="new"?"New animation":what==="duplicate"?"Duplicate "+name:"Rename "+name, what==="new"?"":what==="duplicate"?name+"_copy":name, what==="new"?"Create":what==="duplicate"?"Duplicate":"Rename",
       to=>{ if(what==="new") go({ name:to }); else if(to!==name) go({ name:name, to:to }); });
+  }
+  // the entities an animation of the open one can go to (an SSF2 package takes one only on its fighter)
+  function animTargets(){ const d=TRAIL.data, stem=TRAIL.entityOpen||TRAIL.home; return ((d&&d.entities)||[]).filter(e=>!e.broken&&e.file!==stem&&(edCan("animationsAnywhere")||(d.fighterEntity&&e.path===d.fighterEntity))); }
+  // an animation of the open entity, or all the selected ones it is among, in the entity's order
+  function animPicked(name){
+    const d=TRAIL.data, stem=TRAIL.entityOpen||TRAIL.home, seq=TRAIL.seq||[]; if(seq.indexOf(overKey(stem, name))<0) return [name];
+    return ((((d&&d.entities)||[]).find(e=>e.file===stem)||{}).animations||[]).filter(n=>seq.indexOf(overKey(stem, n))>=0);
+  }
+  function animCalled(names){ return names.length>1?names.length+" Animations":names[0]; }
+  // animations of the entity `stem` put where `to` says (`into`: an entity, or `make`: a new one's file)
+  function animsPut(stem, names, move, to, then){
+    appGuard(()=>{
+      TRAIL.putWas={ also:TRAIL.also, seq:TRAIL.seq, anim:TRAIL.anim, held:ED.anims };      // (put back if it is refused)
+      if(move){ const gone=names.map(n=>overKey(stem, n)); TRAIL.also=TRAIL.also.filter(a=>names.every(n=>a!==stem+"::"+n&&a!==overKey(stem, n))); TRAIL.seq=[]; if(gone.indexOf(TRAIL.anim)>=0) TRAIL.anim=null; }
+      TRAIL.libShown=null; if(then) then(); libOp(Object.assign({ op:"animations", entity:stem, names:names, move:!!move }, to));
+    });
+  }
+  // CUT, COPY AND PASTE in the animations list. what is copied is which animations, so a paste has them as they are by then;
+  // cut ones are dimmed, and stay where they are until they are pasted
+  function animCopy(names, cut){ const d=TRAIL.data; if(!d||!names.length||(cut&&!edCan("animationsAnywhere"))) return 0; ED.anims={ project:d.path, entity:TRAIL.entityOpen||TRAIL.home, names:names, cut:!!cut }; ED.clip=null; trailLibrary(); peerSoon(); return names.length; }
+  // (what an undo or a delete took is no longer held)
+  function animHeld(){ const d=TRAIL.data, a=ED.anims, e=a&&d&&a.project===d.path&&(d.entities||[]).find(x=>x.file===a.entity); return e&&a.names.every(n=>(e.animations||[]).indexOf(n)>=0)?a:null; }
+  function animCanPaste(stem){ const a=animHeld(), e=a&&TRAIL.data.entities.find(x=>x.file===stem); return !!e&&!e.broken&&(!a.cut||a.entity!==stem)&&(edCan("animationsAnywhere")||(!!TRAIL.data.fighterEntity&&edEntPath(stem)===TRAIL.data.fighterEntity)); }
+  function animPaste(stem){ stem=stem||TRAIL.entityOpen||TRAIL.home; const a=animHeld(); if(!animCanPaste(stem)) return 0; animsPut(a.entity, a.names, a.cut, { into:stem }, ()=>{ if(a.cut) ED.anims=null; peerSoon(); }); return a.names.length; }
+  // (the list is what the keys act on from a press in it until one anywhere else)
+  let ANIM_HAND=false; document.addEventListener("pointerdown", e=>{ if(e.target.closest&&!e.target.closest(".ctx")) ANIM_HAND=!!e.target.closest("#trail-lib"); }, true);
+  function animOpenName(){ const now=trailNow(), stem=TRAIL.entityOpen||TRAIL.home; return now&&now.move&&now.name&&overKey(stem, seqName(now.name))===now.name?seqName(now.name):null; }
+  function animKey(k){
+    const name=animOpenName();
+    if(k==="v"){ if(!ED.anims) return 0; animPaste(); return 1; }
+    if(!ANIM_HAND||!name||TRAIL.view) return 0; animCopy(animPicked(name), k==="x"); return 1;
+  }
+  // the same, to an entity picked in a dialog or a new one
+  function animSend(name){
+    const d=TRAIL.data; if(!d) return; const stem=TRAIL.entityOpen||TRAIL.home, any=edCan("animationsAnywhere"), targets=animTargets(), esc=t=>trailEsc(t).replace(/"/g, "&quot;"), names=animPicked(name), what=animCalled(names);
+    appAsk("Copy "+what, "", [{ label:"Cancel", quiet:true }].concat(any?[{ label:"Move", act:()=>go(true) }]:[], [{ label:"Copy", primary:true, act:()=>go(false) }]));
+    const box=$("ask"), p=box.querySelector("p"), form=document.createElement("div"); form.className="send";
+    form.innerHTML="<select class='l-input' aria-label='Entity'>"+(any?"<option value=''>New Entity</option>":"")+targets.map(e=>"<option value=\""+esc(e.file)+"\">"+trailEsc(e.file)+"</option>").join("")+"</select><input class='l-input' aria-label='Name' spellcheck='false'>";
+    p.before(form); const sel=form.querySelector("select"), input=form.querySelector("input"), acts=[...box.querySelectorAll(".row button")].slice(1); input.value=names[0];
+    if(targets.some(e=>e.file===TRAIL.sendTo)) sel.value=TRAIL.sendTo;
+    const show=()=>{
+      const to=targets.find(e=>e.file===sel.value), pal=s=>JSON.stringify(edEntityPalette(s)), said=[]; input.hidden=!!to;
+      const both=to?names.filter(n=>(to.animations||[]).indexOf(n)>=0):[], trails=stem===TRAIL.home&&(d.entries||[]).some((e, i)=>names.indexOf(e.move)>=0&&!entryGone(i));
+      if(both.length) said.push(to.file+" already has "+(both.length>1?both.length+" of these names":both[0])+", so the copy gets a new name.");
+      if(to&&pal(to.file)!==pal(stem)) said.push(to.file+" uses another palette, so colors may change.");
+      if(trails&&any) said.push("Trails stay with "+stem+".");
+      p.textContent=said.join(" "); p.hidden=!said.length; acts.forEach(b=>b.disabled=!to&&!input.value.trim());
+    };
+    const go=move=>{
+      const to=sel.value, op={};
+      if(to) op.into=to; else { const n=input.value.trim().replace(/\.entity$/i, ""); if(!n) return; const at=(edEntPath(stem)||"library/entities/x").split("/").slice(0, -1).join("/"); op.make=at+"/"+n+".entity"; TRAIL.tree[at]=true; }
+      TRAIL.sendTo=to; animsPut(stem, names, move, op);
+    };
+    sel.onchange=()=>{ show(); if(!sel.value){ input.focus(); input.select(); } }; input.oninput=show;
+    input.addEventListener("keydown", e=>{ if(e.key==="Enter"&&!acts[acts.length-1].disabled){ e.preventDefault(); e.stopPropagation(); acts[acts.length-1].click(); } });
+    show(); if(sel.value) sel.focus(); else { input.focus(); input.select(); }
   }
   function entityNew(into, like){ appPrompt("New Entity", "", "Create", name=>{ if(!/\.entity$/i.test(name)) name+=".entity"; const at=/^library\/entities(\/|$)/.test(into)?into:"library/entities"; TRAIL.tree[at]=true; libOp({ op:"entity", path:at+"/"+name, like:like||TRAIL.home }); }); }
   function stageOpenFor(project){ STAGE.back="trail"; $("stage-back").title="Editor"; showScreen("stage"); ipcSend("@@stage:load:"+project); }

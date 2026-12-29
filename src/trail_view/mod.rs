@@ -319,6 +319,7 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
     out["lookReads"] = json!(read_of("look."));
     out["recipeReads"] = json!(read_of("mode."));
     out["settings"] = Value::Object(known);
+    out["fighterEntity"] = json!(crate::native_project::fighter_entity(dir));
     // (what the wizard for a new look offers: only a kit that reads them has them)
     out["textures"] = if fallbacks_has_texture { crate::trail_textures::shown(dir) } else { Value::Null };
     out["stamps"] = Value::Object(marks);
@@ -836,8 +837,10 @@ fn box_key(name: &str) -> String {
 pub(crate) fn move_data(entities: &[(String, Arc<Value>)], name: &str) -> Option<(Value, Vec<String>, Option<(String, String)>)> {
     // the entity whose animation of this name places custom boxes, else the first with the name
     let has = |e: &Value| e["animations"].as_array().is_some_and(|a| a.iter().any(|x| x["name"].as_str() == Some(name)));
-    let (key, entity) = entities.iter().filter(|(_, e)| has(e))
-        .max_by_key(|(_, e)| custom_boxes(e, name))?;
+    // (of two alike, as a copy is, the fighter's, else the first)
+    let fighter = |e: &Value| e["pluginMetadata"].as_object().is_some_and(|m| m.values().any(|v| v["objectType"] == "CHARACTER"));
+    let (key, entity) = entities.iter().rev().filter(|(_, e)| has(e))
+        .max_by_key(|(_, e)| (custom_boxes(e, name), fighter(e)))?;
     one_animation(key, entity, name)
 }
 

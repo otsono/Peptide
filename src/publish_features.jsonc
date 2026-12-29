@@ -29,7 +29,10 @@
     "publishForms": false,
     // a costume stated as colour settings (hue, saturation...) laid over the whole art. a palette
     // here is a list of colours and what each becomes, so a conversion works that out
-    "costumeSettings": false
+    "costumeSettings": false,
+    // animations put in any entity, or taken from one into another. a package takes a new one only as a
+    // label of its fighter
+    "animationsAnywhere": true
   },
   "ssf2": {
     "nestedClips": true,
@@ -40,6 +43,7 @@
     "trailKit": false,
     "trailInPackage": true,
     "publishForms": true,
-    "costumeSettings": true
+    "costumeSettings": true,
+    "animationsAnywhere": false
   }
 }

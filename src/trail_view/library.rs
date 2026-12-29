@@ -416,6 +416,8 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
             let verb = match what { "new" => "New", "duplicate" => "Duplicate", "rename" => "Rename", _ => "Delete" };
             Ok((said, format!("{verb} Animation {name}")))
         }
+        // animations put in another entity: `{ op: "animations", entity: <key>, names, into: <key> | make: <path>, move }`
+        "animations" => animations_across(dir, op, plan),
         // a new entity: `{ op: "entity", path, like }`, empty, of the kind the entity `like` (its key) is (or the project's first)
         "entity" => {
             let path = library_path(dir, op["path"].as_str().ok_or("a new entity needs its path")?)?;
@@ -424,11 +426,7 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
             let all = library_entities(&lib);
             let like = op["like"].as_str().and_then(|s| all.iter().find(|(k, _)| k == s)).or(all.first()).map(|(_, p)| p.clone());
             let like_entity = like.as_deref().and_then(read_json);
-            let mut entity = like_entity.clone()
-                .unwrap_or_else(|| json!({ "export": true, "paletteMap": { "paletteCollection": null, "paletteMap": null }, "pluginMetadata": {}, "plugins": [], "tags": [], "terrains": [], "tilesets": [], "version": 14 }));
-            for list in ["animations", "keyframes", "layers", "symbols", "terrains", "tilesets"] { entity[list] = json!([]); }
-            entity["guid"] = json!(fresh_guid(&path.display().to_string()));
-            entity["id"] = json!(plain_id(&path));
+            let entity = emptied(like_entity.as_ref(), &path, &plain_id(&path));
             let like_id = like_entity.and_then(|e| e["id"].as_str().map(str::to_string));
             // (an SSF2 package takes no new content: its code would be compiled as a script nothing runs)
             let like_id = like_id.filter(|_| crate::native_project::native_of(dir) == crate::native_project::Native::Fraymakers);
@@ -447,6 +445,124 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
         }
         other => Err(format!("\"{other}\" is not something done to the library")),
     }
+}
+
+/// a new entity like another (or like none), with nothing in it
+fn emptied(like: Option<&Value>, path: &Path, id: &str) -> Value {
+    let mut entity = like.cloned()
+        .unwrap_or_else(|| json!({ "export": true, "paletteMap": { "paletteCollection": null, "paletteMap": null }, "pluginMetadata": {}, "plugins": [], "tags": [], "terrains": [], "tilesets": [], "version": 14 }));
+    for list in ["animations", "keyframes", "layers", "symbols", "terrains", "tilesets"] { entity[list] = json!([]); }
+    entity["guid"] = json!(fresh_guid(&path.display().to_string()));
+    entity["id"] = json!(id);
+    entity
+}
+
+/// animations of one entity put in another, or in a new one that is art alone: each with layers, keyframes and symbols of
+/// its own there, and its entries in the stats scripts put in the other's. moved, it is taken out of the first
+fn animations_across(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), String> {
+    let lib = dir.join("library");
+    let read = |p: &Path| -> Result<(String, Value), String> {
+        let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", name_of(p)))?;
+        let json = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", name_of(p)))?;
+        Ok((text, json))
+    };
+    let key = op["entity"].as_str().ok_or("copying animations needs their entity")?;
+    let path = find_entity(&lib, key).ok_or_else(|| format!("there's no entity called {key} in this project"))?;
+    let (text, before) = read(&path)?;
+    let moved = op["move"].as_bool() == Some(true);
+    let mut names: Vec<&str> = Vec::new();
+    for n in op["names"].as_array().into_iter().flatten().filter_map(Value::as_str) { if !names.contains(&n) { names.push(n); } }
+    if names.is_empty() { return Err("no animation was picked".into()); }
+
+    // where they go
+    let anywhere = crate::native_project::require(dir, "animationsAnywhere").map_err(|e| e.to_string());
+    if moved { anywhere.clone()?; }
+    let (into, was) = if let Some(rel) = op["make"].as_str() {
+        anywhere?;
+        let at = library_path(dir, rel)?;
+        if at.extension().is_none_or(|e| e != "entity") { return Err("the name has to end in .entity".into()); }
+        if at.exists() { return Err(format!("{} is already there", name_of(&at))); }
+        let base: String = at.file_stem().unwrap_or_default().to_string_lossy().chars().filter(|c| c.is_alphanumeric() || *c == '_').collect();
+        let mut made = emptied(Some(&before), &at, &unique_id(&base, &at, &library_ids(&lib).0));
+        // (nothing runs it: it is art for a script to show)
+        for v in made["pluginMetadata"].as_object_mut().into_iter().flat_map(|m| m.values_mut()) { if v["objectType"].is_string() { v["objectType"] = json!("VFX"); } }
+        (at, (None, made))
+    } else {
+        let to = op["into"].as_str().ok_or("copying animations needs the entity they go to")?;
+        let at = find_entity(&lib, to).ok_or_else(|| format!("there's no entity called {to} in this project"))?;
+        if at == path && moved { return Err("that's the entity they are in already".into()); }
+        if anywhere.is_err() && crate::native_project::fighter_entity(dir).is_none_or(|f| dir.join(f) != at) { anywhere?; }
+        let (text, json) = read(&at)?;
+        (at, (Some(text), json))
+    };
+    let mut there = was.1.clone();
+
+    // (a name taken there gets a new one)
+    let mut taken: Vec<String> = there["animations"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str().map(str::to_string)).collect();
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for n in &names {
+        let to = std::iter::once(n.to_string()).chain(std::iter::once(format!("{n}_copy"))).chain((2..).map(|i| format!("{n}_copy{i}"))).find(|t| !taken.contains(t)).unwrap_or_default();
+        taken.push(to.clone());
+        pairs.push((n.to_string(), to));
+    }
+    let end = there["animations"].as_array().map_or(0, Vec::len);
+    animations_copied(&before, &mut there, &pairs, end)?;
+
+    // the entries kept under their names in the stats scripts
+    let scripts = content_scripts(&lib, dir);
+    let of = |role: &str, e: &Value| e["id"].as_str().and_then(|id| scripts[role][id].as_str()).map(|rel| dir.join(rel));
+    let mut texts: BTreeMap<PathBuf, (String, String)> = BTreeMap::new();
+    let (mut done, mut left): (Vec<PathBuf>, Vec<&str>) = (Vec::new(), Vec::new());
+    for (role, called) in [("hitboxStats", "hitbox stats"), ("animationStats", "animation stats")] {
+        let Some(from) = of(role, &before).filter(|p| !done.contains(p)) else { continue };
+        done.push(from.clone());
+        let to = of(role, &there);
+        for p in std::iter::once(&from).chain(&to) { if !texts.contains_key(p) { let t = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", name_of(p)))?; texts.insert(p.clone(), (t.clone(), t)); } }
+        // (a script other entities read too keeps its entries)
+        let shared = scripts[role].as_object().is_some_and(|m| m.values().filter(|v| v.as_str().is_some_and(|rel| dir.join(rel) == from)).count() > 1);
+        for (name, new) in &pairs {
+            let source = &texts[&from].1;
+            let Some((_, ke, ve, _)) = top_field(source, name) else { continue };
+            let entry = source[ke..ve].to_string();
+            let put = match &to {
+                Some(p) if *p == from && name == new => continue,
+                Some(p) => top_field(&texts[p].1, new).is_none().then(|| field_added(&texts[p].1, new, &entry)).flatten().map(|t| (p.clone(), t)),
+                None => None,
+            };
+            let Some((p, t)) = put else { if !left.contains(&called) { left.push(called); } continue };
+            if let Some(held) = texts.get_mut(&p) { held.1 = t; }
+            if moved && !shared { if let Some(held) = texts.get_mut(&from) { if let Some(t) = keyed_field(&held.1, "delete", name, "") { held.1 = t; } } }
+        }
+    }
+    for (p, (was, now)) in texts { if was != now { plan.write(p, now); } }
+
+    let write = |text: &str, before: &Value, after: &Value| super::save::entity_text_changed(text, before, after).map_or_else(|| serde_json::to_string_pretty(after).map_err(|e| e.to_string()), Ok);
+    match &was.0 { Some(text) => plan.write(&into, write(text, &was.1, &there)?), None => plan.write_json(&into, &there)? }
+    if moved {
+        let mut after = before.clone();
+        for n in &names { animation_op(&mut after, &json!({ "do": "delete", "name": n }))?; }
+        plan.write(&path, write(&text, &before, &after)?);
+    }
+    let count = if names.len() == 1 { names[0].to_string() } else { format!("{} animations", names.len()) };
+    let place = into.file_stem().unwrap_or_default().to_string_lossy().to_string();
+    let mut said = format!("{} {count} to {place}", if moved { "moved" } else { "copied" });
+    let renamed: Vec<String> = pairs.iter().filter(|(a, b)| a != b).map(|(a, b)| format!("{a} as {b}")).collect();
+    if !renamed.is_empty() { said.push_str(&format!(", {}", renamed.join(", "))); }
+    if there["paletteMap"] != before["paletteMap"] { said.push_str(&format!(". {place} uses another palette, so colors may change")); }
+    if !left.is_empty() { said.push_str(&format!(". some {} stayed with {}", left.join(" and "), path.file_stem().unwrap_or_default().to_string_lossy())); }
+    Ok((said, format!("{} {count} to {place}", if moved { "Move" } else { "Copy" })))
+}
+
+/// a stats script with one more entry at the end of its object: `entry` is what follows the name, colon and all
+pub(super) fn field_added(text: &str, name: &str, entry: &str) -> Option<String> {
+    let code = super::save::blank_comments(text);
+    let open = code.find('{').filter(|at| code[..*at].trim().is_empty())?;       // (the script is that object, nothing before it)
+    let key = if name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { name.to_string() } else { json!(name).to_string() };
+    if bracketed(&code, open)?.trim_matches(['{', '}']).trim().is_empty() {
+        // (what an empty one holds is only comments, which stay)
+        return Some(format!("{}\n\t{key}{entry}{}{}", &text[..=open], if text[open + 1..].starts_with(['\n', '\r']) { "" } else { "\n" }, &text[open + 1..]));
+    }
+    super::save::with_item_added(text, &code, open, &format!("{key}{entry}"))
 }
 
 /// a sound as Ogg Vorbis, by way of a file of its own outside the project (the encoder writes to a file)
@@ -514,6 +630,8 @@ pub(super) fn sprite_named(stats: &str) -> Option<String> {
 /// and where the comma after it ends (the value's end again if it has none). comments and strings are stepped over.
 fn top_field(text: &str, key: &str) -> Option<(usize, usize, usize, usize)> {
     let b = text.as_bytes();
+    // (a value ends at its last code: a comment after it is not part of it)
+    let code = super::save::blank_comments(text);
     let (mut i, mut depth, mut found): (usize, i32, Option<(usize, usize)>) = (0, 0, None);
     let mut fresh = false;       // (at the start of a field: just past the object's `{` or a `,`)
     while i < b.len() {
@@ -522,8 +640,8 @@ fn top_field(text: &str, key: &str) -> Option<(usize, usize, usize, usize)> {
             b'/' if b.get(i + 1) == Some(&b'*') => { i += 2; while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') { i += 1; } i += 2; continue; }
             q @ (b'"' | b'\'') if !(depth == 1 && fresh && found.is_none()) => { i += 1; while i < b.len() && b[i] != q { if b[i] == b'\\' { i += 1; } i += 1; } }
             b'{' | b'[' | b'(' => { depth += 1; fresh = depth == 1; }
-            b'}' | b']' | b')' => { depth -= 1; if depth == 0 { return found.map(|(s, e)| { let end = text[..i].trim_end().len(); (s, e, end, end) }); } }
-            b',' if depth == 1 => { if let Some((s, e)) = found { return Some((s, e, text[..i].trim_end().len(), i + 1)); } fresh = true; }
+            b'}' | b']' | b')' => { depth -= 1; if depth == 0 { return found.map(|(s, e)| { let end = code[..i].trim_end().len(); (s, e, end, end) }); } }
+            b',' if depth == 1 => { if let Some((s, e)) = found { return Some((s, e, code[..i].trim_end().len(), i + 1)); } fresh = true; }
             c if depth == 1 && fresh && found.is_none() && !c.is_ascii_whitespace() => {
                 // a field's name, bare or in quotes, then its colon
                 let start = i;
@@ -584,6 +702,49 @@ pub(super) fn trail_moves_renamed(text: &str, name: &str, to: &str) -> String {
     out
 }
 
+/// animations of `from`, each `(name, the name it gets)`, put in `to` from the place `at` on. everything in them gets an
+/// id of its own, once: what two of their frames share, the copies share
+fn animations_copied(from: &Value, to: &mut Value, names: &[(String, String)], at: usize) -> Result<(), String> {
+    let by_id = |list: &str| -> BTreeMap<&str, &Value> { from[list].as_array().into_iter().flatten().filter_map(|v| Some((v["$id"].as_str()?, v))).collect() };
+    let lists = [("layers", by_id("layers")), ("keyframes", by_id("keyframes")), ("symbols", by_id("symbols"))];
+    for list in ["animations", "layers", "keyframes", "symbols"] { if !to[list].is_array() { to[list] = json!([]); } }
+    let mut ids: BTreeMap<(usize, String), String> = BTreeMap::new();
+    let mut add: [Vec<Value>; 3] = Default::default();
+    // (layers name keyframes, and keyframes the symbol they show)
+    fn copy(id: &str, depth: usize, lists: &[(&str, BTreeMap<&str, &Value>); 3], ids: &mut BTreeMap<(usize, String), String>, add: &mut [Vec<Value>; 3]) -> Option<String> {
+        if let Some(new) = ids.get(&(depth, id.to_string())) { return Some(new.clone()); }
+        let mut one = (*lists[depth].1.get(id)?).clone();
+        let new = fresh_guid(&format!("{}|{id}", lists[depth].0));
+        one["$id"] = json!(new);
+        if depth == 0 { one["keyframes"] = one["keyframes"].as_array().into_iter().flatten().filter_map(|k| copy(k.as_str()?, 1, lists, ids, add)).collect(); }
+        if depth == 1 { if let Some(symbol) = one["symbol"].as_str().and_then(|s| copy(s, 2, lists, ids, add)) { one["symbol"] = json!(symbol); } }
+        ids.insert((depth, id.to_string()), new.clone());
+        add[depth].push(one);
+        Some(new)
+    }
+    let mut anims = Vec::new();
+    // (a layer's own notes can name others: what masks it, the ones a light's shadows fall on)
+    fn renamed(v: &mut Value, ids: &BTreeMap<(usize, String), String>) {
+        match v {
+            Value::String(s) => if let Some(new) = ids.get(&(0, s.clone())) { *s = new.clone(); },
+            Value::Array(a) => a.iter_mut().for_each(|v| renamed(v, ids)),
+            Value::Object(o) => o.values_mut().for_each(|v| renamed(v, ids)),
+            _ => {}
+        }
+    }
+    for (name, new) in names {
+        let mut anim = from["animations"].as_array().and_then(|a| a.iter().find(|x| x["name"] == *name)).cloned().ok_or_else(|| format!("there's no animation called {name}"))?;
+        anim["layers"] = anim["layers"].as_array().into_iter().flatten().filter_map(|l| copy(l.as_str()?, 0, &lists, &mut ids, &mut add)).collect();
+        anim["$id"] = json!(fresh_guid(&format!("animation|{name}|{new}")));
+        anim["name"] = json!(new);
+        anims.push(anim);
+    }
+    for layer in &mut add[0] { renamed(&mut layer["pluginMetadata"], &ids); }
+    if let Some(a) = to["animations"].as_array_mut() { a.splice(at..at, anims); }
+    for ((list, _), more) in lists.iter().zip(add) { if let Some(a) = to[*list].as_array_mut() { a.extend(more); } }
+    Ok(())
+}
+
 /// one change to which animations an entity has. a new one is empty; a copy has layers, keyframes and
 /// symbols of its own, each with a fresh id; a deleted one takes with it what only it used.
 pub(super) fn animation_op(entity: &mut Value, op: &Value) -> Result<String, String> {
@@ -610,28 +771,8 @@ pub(super) fn animation_op(entity: &mut Value, op: &Value) -> Result<String, Str
         "rename" => { let i = at(entity).ok_or("gone")?; entity["animations"][i]["name"] = json!(to); Ok(format!("renamed to {to}")) }
         "duplicate" => {
             let i = at(entity).ok_or("gone")?;
-            let by_id = |list: &str| -> BTreeMap<String, Value> { entity[list].as_array().into_iter().flatten().filter_map(|v| v["$id"].as_str().map(|k| (k.to_string(), v.clone()))).collect() };
-            let (layers, keys, syms) = (by_id("layers"), by_id("keyframes"), by_id("symbols"));
-            let mut anim = entity["animations"][i].clone();
-            let (mut new_layers, mut new_keys, mut new_syms, mut layer_ids) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-            for lid in anim["layers"].as_array().into_iter().flatten().filter_map(|l| l.as_str()) {
-                let Some(mut layer) = layers.get(lid).cloned() else { continue };
-                let mut key_ids = Vec::new();
-                for kid in layer["keyframes"].as_array().into_iter().flatten().filter_map(|k| k.as_str()) {
-                    let Some(mut key) = keys.get(kid).cloned() else { continue };
-                    if let Some(mut sym) = key["symbol"].as_str().and_then(|s| syms.get(s)).cloned() {
-                        let id = fresh(&format!("symbol|{kid}"));
-                        sym["$id"] = json!(id); key["symbol"] = json!(id); new_syms.push(sym);
-                    }
-                    let id = fresh(&format!("keyframe|{kid}"));
-                    key["$id"] = json!(id); key_ids.push(json!(id)); new_keys.push(key);
-                }
-                let id = fresh(&format!("layer|{lid}"));
-                layer["$id"] = json!(id); layer["keyframes"] = json!(key_ids); layer_ids.push(json!(id)); new_layers.push(layer);
-            }
-            anim["$id"] = json!(fresh("animation")); anim["name"] = json!(to); anim["layers"] = json!(layer_ids);
-            entity["animations"].as_array_mut().ok_or("gone")?.insert(i + 1, anim);
-            for (list, more) in [("layers", new_layers), ("keyframes", new_keys), ("symbols", new_syms)] { entity[list].as_array_mut().ok_or_else(|| format!("the entity has no list of {list}"))?.extend(more); }
+            let from = entity.clone();
+            animations_copied(&from, entity, &[(name.to_string(), to.to_string())], i + 1)?;
             Ok(format!("made {to}"))
         }
         "delete" => {

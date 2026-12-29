@@ -1111,6 +1111,7 @@
   .ask h3{margin:0 0 6px;font-size:var(--fs-body);font-weight:var(--w-semibold);} .ask p{margin:0 0 16px;color:var(--muted);font-size:var(--fs-body);line-height:1.45;}
   .ask .ask-list{margin:-8px 0 16px;padding-left:18px;max-height:30vh;overflow:auto;font-family:var(--mono);font-size:var(--fs-callout);line-height:1.5;}
   .ask .row{display:flex;justify-content:flex-end;gap:8px;}
+  .ask .send{display:grid;gap:8px;margin:6px 0 16px;} .ask .send+p{margin-top:-6px;} .ask [hidden]{display:none;}
   .ask .note{margin:-10px 0 16px;color:var(--muted);font-size:var(--fs-callout);font-variant-numeric:tabular-nums;}
   .app-key{margin-left:8px;font:inherit;font-size:var(--fs-label);opacity:.6;letter-spacing:.02em;}
   /* the left column's panels are tabs: one shows at a time, each closes on its x and comes back from the View menu */
@@ -2067,7 +2068,7 @@ input, textarea, select, [contenteditable], [contenteditable] *, .live-out, .liv
 .tv-seqtab.on{background:color-mix(in srgb, var(--accent) 22%, var(--code-bg));color:var(--ink);border-color:color-mix(in srgb, var(--accent) 55%, var(--border));}
 .tv-seqtab.lift{z-index:3;transition:none;cursor:grabbing;box-shadow:0 2px 8px rgba(0,0,0,.35);}
 .tv-seqtab .dk-x{width:16px;height:16px;opacity:.5;} .tv-seqtab:hover .dk-x{opacity:1;}
-.tv-item.in-seq{background:color-mix(in srgb, var(--accent) 12%, transparent);} .tv-item .seq-n{margin-left:auto;padding:0 6px;border-radius:8px;font-size:var(--fs-caption);background:color-mix(in srgb, var(--accent) 30%, transparent);color:var(--ink);}
+.tv-item.cut .nm{opacity:.45;} .tv-item.in-seq{background:color-mix(in srgb, var(--accent) 12%, transparent);} .tv-item .seq-n{margin-left:auto;padding:0 6px;border-radius:8px;font-size:var(--fs-caption);background:color-mix(in srgb, var(--accent) 30%, transparent);color:var(--ink);}
 /* a card waits black until its picture is ready, then fades into its colour and its pose */
 .home-card .art{transition:background-color .4s ease;} .home-card .art>*{transition:opacity .4s ease;}
 .home-card .art.wait{background-color:#000!important;background-image:none!important;} .home-card .art.wait>*{opacity:0!important;} .home-card .art.wait::before{opacity:0;}

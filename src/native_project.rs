@@ -328,6 +328,13 @@ fn moved_entities(dir: &Path) -> std::collections::HashMap<String, String> {
     gone.into_iter().filter_map(|(p, was)| Some((p, now.iter().find(|(_, e)| e["guid"].is_string() && e["guid"] == was["guid"])?.0.clone()))).collect()
 }
 
+/// the entity (its path in the project) that is the fighter of a project native to SSF2's code
+pub fn fighter_entity(dir: &Path) -> Option<String> {
+    let t = ProjectTag::load(dir);
+    let was = t["labels"]["entity"].as_str()?;
+    Some(moved_entities(dir).remove(was).unwrap_or_else(|| was.to_string()))
+}
+
 /// the fighter's own timeline, and each of its labels whose animation the project has renamed (the
 /// label as imported, to the animation's name now)
 fn label_renames(project_dir: &Path) -> (Option<u16>, std::collections::BTreeMap<String, String>) {
@@ -3014,6 +3021,31 @@ pub(crate) mod tests {
             assert!(built.not_written().len() == 1 && built.not_written()[0].contains(why), "{:?}", built.not_written());
             assert_eq!(counts(&std::fs::read(&built.path).unwrap()), counts(package));
         }
+    }
+
+    /// an animation of another entity copied to the fighter is in its package, as a new one is; the package has no
+    /// place for one anywhere else
+    #[test]
+    fn an_animation_copied_to_the_fighter_is_in_its_package() {
+        let mine = moves().copy("across");
+        assert_eq!(fighter_entity(&mine.dir).as_deref(), Some(MAIN));
+        let others: Vec<(String, Value)> = entities_of(&mine.dir).unwrap().into_iter().filter(|(p, _)| p != MAIN).collect();
+        let (path, name) = others.iter().find_map(|(p, e)| e["animations"].as_array()?.iter().filter_map(|a| a["name"].as_str()).find(|n| !layers_on(e, n, "IMAGE").is_empty()).map(|n| (p.clone(), n.to_string()))).unwrap();
+        let key = |p: &str| Path::new(p).file_stem().unwrap().to_string_lossy().to_string();
+        let op = |entity: &str, names: Value, more: Value| { let mut o = json!({ "op": "animations", "entity": key(entity), "names": names }); for (k, v) in more.as_object().unwrap() { o[k] = v.clone(); } crate::trail_view::library_op(&mine.project, &o) };
+        for (from, more) in [(MAIN, json!({ "into": key(&path) })), (path.as_str(), json!({ "into": key(MAIN), "move": true })), (path.as_str(), json!({ "make": "library/entities/Apart.entity" }))] {
+            let what = if from == MAIN { "crouch" } else { name.as_str() };
+            let said = op(from, json!([what]), more.clone()).unwrap_err();
+            assert!(said.contains("animationsAnywhere"), "{more}: {said}");
+        }
+        let before = anims(&mine.dir);
+        op(&path, json!([name]), json!({ "into": key(MAIN) })).unwrap();
+        let came = anims(&mine.dir).last().unwrap().clone();
+        let built = for_ssf2(&mine.project).unwrap();
+        assert!(built.not_written().is_empty(), "{:?}", built.not_written());
+        let again = Imported::new("hero", std::fs::read(&built.path).unwrap(), &[]).copy("across again");
+        assert_eq!(anims(&again.dir), [before, vec![came.clone()]].concat());
+        assert!(!layers_on(&again.json(MAIN), &came, "IMAGE").is_empty());
     }
 
     fn main_clip(parts: &Parts) -> usize { parts.clips.iter().position(|c| c.class.as_deref() == Some("hero_fighter")).unwrap() }

@@ -134,7 +134,7 @@
     for(const l of now.move.layers||[]){ const k=l.keyframes.find(q=>q.id===p.key); if(k) return k.length>1&&p.f<k.length?{ layer:l, key:k, f:p.f }:null; } return null;
   }
   function edKeyCopy(){ const now=trailNow(); if(!now||!now.move) return 0; const p=edKeysOr(now), one=edPart(now);
-    if(p.length){ ED.clip=p.map(x=>({ layer:x.layer.id, type:x.layer.type, kind:x.layer.kind||null, name:x.layer.name, at:x.key.start, key:JSON.stringify(x.key) })); peerSoon(); }
+    if(p.length){ ED.clip=p.map(x=>({ layer:x.layer.id, type:x.layer.type, kind:x.layer.kind||null, name:x.layer.name, at:x.key.start, key:JSON.stringify(x.key) })); ED.anims=null; trailLibrary(); peerSoon(); }
     if(one){ ED.clip[0].at+=one.f; ED.clip[0].key=JSON.stringify(Object.assign({}, one.key, { length:1 }, one.f&&one.key.code?{ code:"" }:{})); } return p.length; }
   function edKeyCut(){ const n=edKeyCopy(); if(n) edKeysRemove(); return n; }
   // the copied keyframes go in at the playhead, pushing what follows later (or, pasted over, taking the place of as many
@@ -274,9 +274,9 @@
     }
     if(cmd&&!e.altKey&&(k==="="||k==="+"||k==="-"||k==="0")){ e.preventDefault(); zoomStep("stage", k==="-"?-1:k==="0"?0:1); return; }
     if(!cmd&&!e.altKey&&(k===","||k===".")){ e.preventDefault(); trailSeek(TRAIL.frame+(k===","?-1:1)); return; }
-    if(cmd&&!e.shiftKey&&!e.altKey&&k==="c"){ if(edKeyCopy()) e.preventDefault(); }
-    else if(cmd&&!e.shiftKey&&!e.altKey&&k==="x"){ if(edKeyCut()) e.preventDefault(); }
-    else if(cmd&&!e.altKey&&k==="v"){ if(edKeyPaste(e.shiftKey)) e.preventDefault(); }
+    if(cmd&&!e.shiftKey&&!e.altKey&&k==="c"){ if(animKey(k)||edKeyCopy()) e.preventDefault(); }
+    else if(cmd&&!e.shiftKey&&!e.altKey&&k==="x"){ if(animKey(k)||edKeyCut()) e.preventDefault(); }
+    else if(cmd&&!e.altKey&&k==="v"){ if((!e.shiftKey&&animKey(k))||edKeyPaste(e.shiftKey)) e.preventDefault(); }
     else if(e.altKey&&!cmd&&(k==="arrowleft"||k==="arrowright")){ e.preventDefault(); edKeyMove(k==="arrowleft"?-1:1); }
     else if(!cmd&&!e.altKey&&(k==="arrowleft"||k==="arrowright"||k==="arrowup"||k==="arrowdown")){
       const now=trailNow(), step=e.shiftKey?10:1, dx=k==="arrowleft"?-step:k==="arrowright"?step:0, dy=k==="arrowup"?-step:k==="arrowdown"?step:0;
@@ -708,7 +708,7 @@
     const i=name!=null?o.names.indexOf(name):-1, was=TRAIL.over&&TRAIL.over.stem===stem?TRAIL.over.at:1;
     TRAIL.over={ stem:stem, at:i>=0?o.starts[i]+1:Math.min(was, o.total) }; TRAIL.lanesN=null; overShow(true); return true;
   }
-  function overSeek(n, o){ o=o||TRAIL.over&&overOf(TRAIL.over.stem); if(!o) return; TRAIL.over.at=Math.max(1, Math.min(o.total, n)); overShow(false, o); }
+  function overSeek(n, o){ o=o||TRAIL.over&&overOf(TRAIL.over.stem); if(!o) return; if(!o.names.length){ TRAIL.over=null; TRAIL.anim=null; return; } TRAIL.over.at=Math.max(1, Math.min(o.total, n)); overShow(false, o); }
   // the animation the playhead is in, on the stage at its frame (read from the project the first time)
   function overShow(fresh, o){
     o=o||overOf(TRAIL.over.stem); const d=TRAIL.data; let i=0; while(i+1<o.names.length&&o.starts[i+1]<TRAIL.over.at) i++;
