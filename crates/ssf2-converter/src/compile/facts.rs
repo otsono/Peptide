@@ -163,14 +163,6 @@ impl Facts {
     }
 }
 
-/// the sounds and the effects the boxes of a package's code name their hits by, by the stat each is
-/// under: `(stat, name)`
-pub fn hits_named<'a>(classes: impl IntoIterator<Item = &'a ClassModel>) -> BTreeSet<(String, String)> {
-    let mut f = Facts::default();
-    for c in classes { for body in bodies(c) { walk_exprs(body, &mut |e| if let Expr::Object(kv) = e { for (k, v) in kv { if let Expr::Str(k) = k { f.named(k, v); } } }); } }
-    f.hits_named
-}
-
 fn bodies(c: &ClassModel) -> impl Iterator<Item = &Vec<Stmt>> {
     c.methods.iter().map(|m| &m.function.body).chain([&c.constructor.body, &c.static_init.body])
 }

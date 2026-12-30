@@ -572,6 +572,7 @@ fn stage_census(src: &SourceModel, runtime: &Runtime, class: &str, sym: u16, pie
     let none = |_: &str| -> Option<String> { None };
     let no_stat = |_: &str| -> Option<(String, String)> { None };
     // (the engine's own effects, by the names the source has for them)
+    let no_sound = |_: &str| false;
     let no_effect = |name: &str| crate::mappings::api_commands().global_vfx_map.get(name).map(|c| (format!("spriteContent: \"global::vfx.vfx\", animation: GlobalVfx.{c}"), None));
     let no_fired = |_: &str| -> Option<(String, [f64; 4], Option<String>)> { None };
     let no_store = |_: &str| false;
@@ -581,7 +582,7 @@ fn stage_census(src: &SourceModel, runtime: &Runtime, class: &str, sym: u16, pie
     let facts = compile::facts::Facts::of(runtime, src.classes.values());
     let object = compile::native::Object {
         model: src, itself: Some(itself), classes, jumps: &jumps, runtime, declared: &none, switches: &switches,
-        owner_stat: &no_stat, effect: &no_effect, owner_anims: &[], fired: &no_fired, owner_declares: &none, owner_stores: &no_store,
+        owner_stat: &no_stat, effect: &no_effect, own_sound: &no_sound, owner_anims: &[], fired: &no_fired, owner_declares: &none, owner_stores: &no_store,
         root: sym, size: units.size, speed: units.speed, accel: units.accel, fighter: false, item: false, stage: true, clip_parts: parts_of.clone(), made_objects: made_objects.clone(), particles: particles.clone(), clip_bounds: BTreeMap::new(),
         root_anim: &no_anim, walk_start: None, stance_labels: &labels, clip_frames: &frames_of, frame_links: &links, anim_clips: &[], owner_native: false,
         effect_names: Vec::new(), effect_pieces: Vec::new(), parts: Vec::new(), content: String::new(), palette: None,
@@ -842,6 +843,7 @@ fn native_object(src: &SourceModel, runtime: &Runtime, dir: &Path, row: &ObjectR
     }
     let no_stat = |_: &str| -> Option<(String, String)> { None };
     // (the engine's own effects, by the names the source has for them)
+    let no_sound = |_: &str| false;
     let no_effect = |name: &str| crate::mappings::api_commands().global_vfx_map.get(name).map(|c| (format!("spriteContent: \"global::vfx.vfx\", animation: GlobalVfx.{c}"), None));
     // a projectile its stage declares, by the name its code fires it under: its content (the fired
     // name, as the stage's package registers it), its offset and its launch
@@ -859,7 +861,7 @@ fn native_object(src: &SourceModel, runtime: &Runtime, dir: &Path, row: &ObjectR
     let facts = compile::facts::Facts::of(runtime, src.classes.values());
     let object = compile::native::Object {
         model: src, itself: Some(itself), classes, jumps: &jumps, runtime, declared: &declared, switches: &switches,
-        owner_stat: &no_stat, effect: &no_effect, owner_anims: &[], fired: &no_fired, owner_declares: &none, owner_stores: &no_store,
+        owner_stat: &no_stat, effect: &no_effect, own_sound: &no_sound, owner_anims: &[], fired: &no_fired, owner_declares: &none, owner_stores: &no_store,
         root: root.unwrap_or(0), size: units.size, speed: units.speed, accel: units.accel, fighter: false, item: is_item, stage: false, clip_parts: BTreeMap::new(), made_objects: made_objects.clone(), particles: BTreeMap::new(), clip_bounds: bounds.clone(),
         root_anim: &no_anim, walk_start: None, stance_labels: &labels, clip_frames: &frames_of, frame_links: &links, anim_clips: &[], owner_native: false,
         effect_names: crate::mappings::api_commands().global_vfx_map.keys().cloned().collect(), effect_pieces: Vec::new(), parts: Vec::new(),

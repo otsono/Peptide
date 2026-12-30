@@ -82,8 +82,8 @@
   ],
 
   // what a hit is heard and seen as, by name: a sound (`sound`), an effect (`effect`). one the box
-  // states as none, or leaves out, makes none (`#n/a`), as the source's does. an effect is brought
-  // only where the package has its own: one of the game's is this engine's own hit effect
+  // states as none, or leaves out, makes none (`#n/a`), as the source's does. either is
+  // brought only where the package has its own: one of the game's is left to this engine's own
   "named": [
     { "ssf2_key": "effectSound", "fm_field": "hitSoundOverride",  "what": "sound" },
     { "ssf2_key": "effect_id",   "fm_field": "hitEffectOverride", "what": "effect" }

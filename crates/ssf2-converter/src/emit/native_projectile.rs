@@ -242,22 +242,26 @@ pub fn write(char_dir: &Path, model: &SourceModel, runtime: &Runtime, spec: &Obj
         let gone = if ps.len() == 1 && (p.sym == 0 || model.class_of(p.sym).is_none()) { None } else { super::plays_once(model, p)? };
         Some((format!("spriteContent: self.getResource().getContent({}), animation: {}", compile::quote(name), compile::quote(&p.fm_name)), gone))
     };
+    // (a sound of its own package, or of the fighter's it was borrowed from: one of the game's is not brought)
+    let games = crate::image_extractor::borrowed_package(entity_key).is_some() && model.fighters().is_empty();
+    let own_sound = |s: &str| !games && model.classes.contains_key(s);
     // what its boxes' hits are heard and seen as, and what its rules judge a hit by, on each
     // animation's boxes: the ones of the state it shows, else the ones it flies with
     let states: Vec<(&str, &Value)> = std::iter::once(("", &spec.stats)).chain(spec.stats.entries().iter().map(|(k, v)| (k.as_str(), v)))
         .filter_map(|(k, v)| v.get("attackBoxes").map(|b| (k, b))).collect();
     let all_boxes: Vec<&Value> = states.iter().flat_map(|(_, b)| b.entries().iter().map(|(_, v)| v)).collect();
     if !all_boxes.is_empty() && !crate::kept::on() {
-        let silent = crate::sound_extractor::ensure_project_sounds(char_dir, &super::native_fighter::hit_sounds(&all_boxes), entity_key);
-        for id in &silent { crate::shared_packages::note_missing(Some(id)); }
+        let mut heard = super::native_fighter::hit_sounds(&all_boxes, &own_sound);
+        let silent = crate::sound_extractor::ensure_project_sounds(char_dir, &heard, entity_key);
+        heard.retain(|s| !silent.contains(s));
         let path = char_dir.join(format!("library/scripts/Projectile/{}HitboxStats.hx", crate::haxe_gen::snake_to_pascal(entity_key)));
         let own = |n: &str| { model.classes.get(n)?; native::hit_effect(&made(n)?.0) };
         super::native_fighter::fill_boxes(&path, &|anim, n| {
             let label = pieces.iter().find(|p| p.fm_name == anim).map(|p| p.label.as_str()).unwrap_or("");
             let Some((_, of)) = [label, "", "attack_idle"].iter().find_map(|l| states.iter().find(|(k, _)| k == l)).or(states.first()) else { return Vec::new() };
             let Some(b) = of.get(&if n == 0 { "attackBox".to_string() } else { format!("attackBox{}", n + 1) }) else { return Vec::new() };
-            let mut fields = super::native_fighter::hit_named(b, &silent, &own);
-            let rules: Vec<String> = native::OBJECT_BOX_RULES.iter().filter_map(|k| b.get(k).filter(|v| super::native_fighter::stated(v)).and_then(super::native_fighter::plain).map(|v| format!("{k}: {v}"))).collect();
+            let mut fields = super::native_fighter::hit_named(b, &heard, &own);
+            let rules: Vec<String> = native::OBJECT_BOX_RULES.iter().filter_map(|k| b.get(k).filter(|v| super::native_fighter::stated(v) && (*k != "meteorSFX" || v.str().is_some_and(own_sound))).and_then(super::native_fighter::plain).map(|v| format!("{k}: {v}"))).collect();
             if !rules.is_empty() { fields.push(format!("metadata: {{ {} }}", rules.join(", "))); }
             fields
         }).map_err(|e| e.to_string())?;
@@ -319,7 +323,7 @@ pub fn write(char_dir: &Path, model: &SourceModel, runtime: &Runtime, spec: &Obj
     let no_links = BTreeSet::new();
     let object = native::Object {
         model, itself, classes: classes.clone(), jumps: &jumps, runtime, declared: &declared, switches: &taken.switches,
-        owner_stat: &owner_stat, effect: &made, owner_anims: &owner.anims, fired: &fired, owner_declares: &owner_stat_of, owner_stores: &owner_stores, root: clip_sym, size: units.size, speed: units.speed, accel: units.accel, fighter: false, item, stage: false, clip_parts: BTreeMap::new(), made_objects: BTreeMap::new(), particles: BTreeMap::new(), clip_bounds: BTreeMap::new(),
+        owner_stat: &owner_stat, effect: &made, own_sound: &own_sound, owner_anims: &owner.anims, fired: &fired, owner_declares: &owner_stat_of, owner_stores: &owner_stores, root: clip_sym, size: units.size, speed: units.speed, accel: units.accel, fighter: false, item, stage: false, clip_parts: BTreeMap::new(), made_objects: BTreeMap::new(), particles: BTreeMap::new(), clip_bounds: BTreeMap::new(),
         root_anim: &|_| None, walk_start: None, stance_labels: &labels, clip_frames: &frames_of, frame_links: &no_links, anim_clips: &[], owner_native: owner.native,
         effect_names: spec.effects.keys().cloned().chain(crate::mappings::api_commands().global_vfx_map.keys().cloned()).collect(),
         effect_pieces: spec.effects.iter().flat_map(|(n, ps)| ps.iter().map(move |p| (n.clone(), p.fm_name.clone(), p.from, p.frames))).collect(),
@@ -465,7 +469,7 @@ pub fn write(char_dir: &Path, model: &SourceModel, runtime: &Runtime, spec: &Obj
     }
     // (what a box its declaration or its code states asks of the one it hits)
     let boxes_state = |k: &str| written.box_meta.iter().any(|(_, _, m)| m == k) || all_boxes.iter().any(|b| b.get(k).is_some_and(super::native_fighter::stated));
-    for (block, on, call) in [("shake_boxes", boxes_state("camShake"), "shakeBoxHit"), ("meteor_boxes", boxes_state("meteorSFX"), "meteorBoxHit"), ("own_hits", boxes_state("hurtSelf"), "")] {
+    for (block, on, call) in [("shake_boxes", boxes_state("camShake"), "shakeBoxHit"), ("meteor_boxes", written.box_meta.iter().any(|(_, _, m)| m == "meteorSFX") || all_boxes.iter().any(|b| b.get("meteorSFX").and_then(|v| v.str()).is_some_and(own_sound)), "meteorBoxHit"), ("own_hits", boxes_state("hurtSelf"), "")] {
         if !on { continue }
         functions.push(native::helper(runtime, "fighter_rules", block, "", &[], &[])?);
         if call.is_empty() { update.push("strikeOwner();".into()); } else { starts.push(format!("self.addEventListener(GameObjectEvent.HIT_DEALT, {call}, {{ persistent: true }});")); }

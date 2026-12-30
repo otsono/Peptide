@@ -84,6 +84,10 @@ const SIDE_INTERPRETER: &str = include_str!("../peptide_side/peptide_side.js");
 const SIDE_FRAME: &str = include_str!("../peptide_side/frame.js");
 /// whether a window may go to `url`: only the page it was made with. any other would have the app's own controls
 fn own_page(url: String) -> bool { ["about:", "data:", "blob:"].iter().any(|own| url.starts_with(own)) }
+/// what the page fetches from the app
+fn served(_id: wry::WebViewId, req: Request<Vec<u8>>, responder: wry::RequestAsyncResponder) {
+    responder.respond(crate::lens::serve(&format!("{}{}", req.uri().host().unwrap_or(""), req.uri().path())));
+}
 const DISCONNECT: &str = "@@disconnect";   // tear down the current engine (status-button menu)
 
 /// Which engine the live console is attached to. The whole console — commands,
@@ -386,7 +390,10 @@ pub fn launch() -> std::io::Result<()> {
     let ipc_char = char_name.clone();
     // Read the UI from disk at launch (no compiled-in copy); wry's with_html
     // borrows a &str, so the String must outlive the builder.
-    let ui_html = crate::read_asset("peptide_ui.html");
+    #[cfg(windows)]
+    let ui_html = { let (html, script) = crate::ui_page(Some(crate::lens::SCRIPT_AT)); crate::lens::keep_script(script); html };
+    #[cfg(not(windows))]
+    let ui_html = crate::ui_page(None).0;
     let pane_html = ui_html.clone();
     let pane_init = init.clone();
     // PEPTIDE_GUI_EVAL=<file.js>: that script runs in the main window's page once it has loaded, so a run from a
@@ -431,7 +438,7 @@ pub fn launch() -> std::io::Result<()> {
             true
         })
         // (the glass lens's pictures of the page: see lens.rs)
-        .with_asynchronous_custom_protocol("peptidelens".into(), |_id, req, responder| { responder.respond(crate::lens::serve(&format!("{}{}", req.uri().host().unwrap_or(""), req.uri().path()))); })
+        .with_asynchronous_custom_protocol("peptidelens".into(), served)
         .with_transparent(cfg!(target_os = "macos") && !overlay)
         // (the page drives a game and shows its picture: it is not to be slowed when its window is covered)
         .with_background_throttling(wry::BackgroundThrottlingPolicy::Disabled)
@@ -690,6 +697,7 @@ pub fn launch() -> std::io::Result<()> {
                     .with_transparent(true)
                     // (loaded while its panel is still in the hand: it takes the keys when it is shown)
                     .with_focused(false)
+                    .with_asynchronous_custom_protocol("peptidelens".into(), served)
                     .with_html(&pane_html)
                     .with_navigation_handler(own_page)
                     .with_initialization_script(format!("{pane_init};window.__PANE__={};", js_str(&id)))
