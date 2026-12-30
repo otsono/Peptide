@@ -63,7 +63,7 @@ pub struct Built {
     pub audio: usize,
     pub sheets: usize,
     /// what was packed anyway, worth telling whoever published: an entity's image symbol whose
-    /// picture is not in the library, drawn as the editor's placeholder
+    /// picture is not in the library (drawn as the editor's placeholder), and what the manifest names that is not in it
     pub warnings: Vec<String>,
 }
 
@@ -101,6 +101,9 @@ fn manifest_gaps(lib: &Library, entities: &[&Value]) -> Vec<String> {
     let mut ids: std::collections::BTreeSet<&str> = entities.iter().filter_map(|e| e["id"].as_str()).collect();
     ids.extend(lib.scripts.iter().filter(|s| exported(&s.meta)).filter_map(|s| s.meta["id"].as_str()));
     ids.extend(lib.palettes.iter().filter(|(_, m)| exported(m)).filter_map(|(p, _)| p["id"].as_str()));
+    let sounds: std::collections::BTreeSet<&str> = lib.audio.iter().filter(|a| exported(&a.meta)).filter_map(|a| a.meta["id"].as_str()).collect();
+    // (in the library, but marked to stay out of the package)
+    let held = |id: &str| lib.scripts.iter().map(|s| &s.meta).chain(lib.audio.iter().map(|a| &a.meta)).any(|m| !exported(m) && m["id"] == id);
     // (and the manifest's own content: one entry can name another, as a character names its ai)
     ids.extend(lib.manifest["content"].as_array().into_iter().flatten().filter_map(|c| c["id"].as_str()));
     let mut out = Vec::new();
@@ -109,8 +112,11 @@ fn manifest_gaps(lib: &Library, entities: &[&Value]) -> Vec<String> {
         let name = c["id"].as_str().unwrap_or("?");
         for (k, v) in fields {
             let Some(want) = v.as_str() else { continue };
-            if k == "id" || !k.ends_with("Id") || want.is_empty() || want.contains("::") || ids.contains(want) { continue; }
-            out.push(format!("manifest: {name}'s {k} names {want:?}, which is not in the library"));
+            if k == "id" || !k.ends_with("Id") || want.is_empty() || want.contains("::") { continue; }
+            // (a track is a sound and nothing else, not even an entry of the same id)
+            let there = if k == "audioId" { &sounds } else { &ids };
+            if there.contains(want) { continue; }
+            out.push(format!("manifest: {name}'s {k} names {want:?}, which {}", if held(want) { "its .meta keeps out of the package (\"export\": false)" } else { "is not in the library" }));
         }
     }
     out
@@ -181,7 +187,7 @@ pub fn build_timed(lib: &Library, opts: Options, clock: &dyn Fn() -> f64) -> Res
     // an image symbol whose picture is not in the library is packed anyway, as the editor packs it
     let mut warnings: Vec<String> = usage.iter()
         .filter(|(g, _)| !g.is_empty() && !lib.images.contains_key(*g))
-        .map(|(g, groups)| format!("image {g} (in {}) is not in library/sprites: drawn as the editor's placeholder", groups.keys().cloned().collect::<Vec<_>>().join(", ")))
+        .map(|(g, groups)| format!("image {g} (in {}) is not in the library: drawn as a pink square", groups.keys().cloned().collect::<Vec<_>>().join(", ")))
         .collect();
     warnings.extend(manifest_gaps(lib, &entities));
 
@@ -897,6 +903,19 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(manifest_gaps(&lib, &[]), vec![r#"manifest: c's scriptId names "gone", which is not in the library"#.to_string()]);
+        // a track names a sound: one of that id is packed, an entry of that id is no sound, and one kept out is said to be
+        let sound = |id: &str, export: bool| Audio { meta: json!({ "id": id, "guid": id, "export": export }), format: "ogg".into(), bytes: Vec::new() };
+        let lib = Library {
+            manifest: json!({ "resourceId": "r", "content": [
+                { "id": "tune", "audioId": "tune_audio" }, { "id": "own", "audioId": "own" }, { "id": "shy", "audioId": "quiet" },
+            ] }),
+            audio: vec![sound("tune_audio", true), sound("quiet", false)],
+            ..Default::default()
+        };
+        assert_eq!(manifest_gaps(&lib, &[]), vec![
+            r#"manifest: own's audioId names "own", which is not in the library"#.to_string(),
+            r#"manifest: shy's audioId names "quiet", which its .meta keeps out of the package ("export": false)"#.to_string(),
+        ]);
     }
 
     #[test]

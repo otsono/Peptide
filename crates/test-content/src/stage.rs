@@ -52,6 +52,8 @@ pub struct Stage {
     pub getlex: bool,
     /// the pictures behind the fighters are placed as they are, not drawn on a shape
     pub bare: bool,
+    /// the starts and respawns are placed under names of their own
+    pub named: bool,
 }
 
 impl Stage {
@@ -68,7 +70,7 @@ impl Stage {
             background: vec![(300, 120, [60, 110, 70], -150.0, 40.0), (60, 60, [150, 120, 60], 30.0, -20.0)],
             foreground: vec![], camera_art: vec![], wide: 640, tall: 300, music: vec!["bgm_meadow".into(), "bgm_night".into()],
             members: String::new(), clips: vec![], sources: vec![], scenery: vec![], scenery_names: BTreeMap::new(),
-            slopes: vec![], cuts: vec![], holders: vec![], placed: vec![], late: 0, unnamed: false, getlex: false, bare: false,
+            slopes: vec![], cuts: vec![], holders: vec![], placed: vec![], late: 0, unnamed: false, getlex: false, bare: false, named: false,
         }
     }
 
@@ -200,7 +202,7 @@ impl Stage {
         for (list, what) in [(&self.starts, "Start"), (&self.spawns, "Spawn")] {
             for (i, (x, y)) in list.iter().enumerate() {
                 let c = piece(&mut parts, &format!("{id}_fla.p{}_{what}_{}", i + 1, i + 9), &format!("p{}_{}", i + 1, what.to_lowercase()), dot);
-                put(&mut terrain, c, *x, *y);
+                terrain.push(placed(terrain.len() as u16 + 1, c, *x, *y, &if self.named { format!("{}{i}", what.to_lowercase()) } else { String::new() }));
             }
         }
         let edge = piece(&mut parts, &format!("{id}_boundary"), "boundary", [0.0, 0.0, 100.0, 100.0]);

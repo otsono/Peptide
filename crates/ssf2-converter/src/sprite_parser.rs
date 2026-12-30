@@ -55,6 +55,9 @@ pub enum BoxType {
     /// A box the source's own code tests against (`customBox`): it takes no hits, only the
     /// object's tests (`hitboxTest`) read it, here as the engine's custom box b
     CustomBox,
+    /// the same, said in its name to be the engine's custom box a or c (`customBoxA`, `customBoxC`)
+    CustomBoxA,
+    CustomBoxC,
     /// Where a copied power's hat sits (`hatBox`): it takes no hits, only the hat reads it, here as
     /// the engine's custom box a
     HatBox,
@@ -105,8 +108,10 @@ impl BoxType {
             Some(BoxType::LedgeBox)
         } else if lower.starts_with("touchbox") {
             Some(BoxType::GrabHoldBox)
-        } else if lower.starts_with("custombox") {
-            Some(BoxType::CustomBox)
+        } else if let Some(rest) = lower.strip_prefix("custombox") {
+            // (the letter alone, or numbered)
+            let kind = rest.trim_end_matches(|c: char| c.is_ascii_digit());
+            Some(match kind { "a" => BoxType::CustomBoxA, "c" => BoxType::CustomBoxC, _ => BoxType::CustomBox })
         } else if lower.starts_with("hatbox") {
             Some(BoxType::HatBox)
         } else if lower.ends_with("box") {
@@ -124,7 +129,7 @@ impl BoxType {
     /// must be collapsed into its axis-aligned bounding box with
     /// rotation = 0 before emission.
     pub fn supports_rotation(&self) -> bool {
-        matches!(self, BoxType::ItemBox | BoxType::CustomBox | BoxType::HatBox)
+        matches!(self, BoxType::ItemBox | BoxType::CustomBox | BoxType::CustomBoxA | BoxType::CustomBoxC | BoxType::HatBox)
     }
 
     pub fn as_str(&self) -> &'static str {
@@ -139,6 +144,8 @@ impl BoxType {
             BoxType::CounterBox => "COUNTER_BOX",
             BoxType::InertBox => "INERT_BOX",
             BoxType::CustomBox => "CUSTOM_BOX",
+            BoxType::CustomBoxA => "CUSTOM_BOX_A",
+            BoxType::CustomBoxC => "CUSTOM_BOX_C",
             BoxType::HatBox => "HAT_BOX",
             BoxType::LedgeBox  => "LEDGE_BOX",
             BoxType::GrabHoldBox => "GRAB_HOLD_BOX",

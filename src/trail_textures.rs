@@ -143,6 +143,22 @@ pub fn add(dir: &Path, from: &Path, ids: &HashSet<String>, plan: &mut Plan) -> R
     Ok(name)
 }
 
+/// the textures called `names` that are the project's own, put under the same names in another project, one just made
+pub fn carry(from: &Path, to: &Path, names: &[String]) -> Result<(), String> {
+    let mut plan = Plan::default();
+    for (name, png) in all(from).into_iter().filter(|(n, _)| names.contains(n) || built_in(n).is_some()) {
+        let bytes = std::fs::read(&png).map_err(|e| format!("{}: {e}", png.display()))?;
+        // (the kit's own is there already. one painted over is the project's)
+        if all(to).iter().any(|(n, p)| *n == name && std::fs::read(p).is_ok_and(|b| b == bytes)) { continue }
+        let cut = crate::native_project::require(to, "trailKit").is_ok();
+        files(&to.join("library"), &name, &bytes, cut, &|part| crate::trail_view::fresh_guid(&format!("{name}/{part}")), &mut plan)?;
+    }
+    plan.commit(to, "Add Trail Textures")?;
+    // (a project just made has nothing to undo)
+    let _ = std::fs::remove_dir_all(to.join(crate::trail_view::staged::TRASH));
+    Ok(())
+}
+
 /// the project's textures, by name: the pngs in its folder for them
 pub fn all(dir: &Path) -> Vec<(String, PathBuf)> {
     let mut out: Vec<(String, PathBuf)> = std::fs::read_dir(dir.join(FOLDER)).into_iter().flatten().flatten().map(|e| e.path())

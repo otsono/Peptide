@@ -101,23 +101,29 @@ pub fn content_ids(text: &str) -> Vec<String> {
         while let Some(i) = rest.find("getContent(\"") {
             rest = &rest[i + "getContent(\"".len()..];
             if let Some(j) = rest.find('"') {
-                out.push(rest[..j].to_string());
-                rest = &rest[j..];
+                // (one the script adds to is worked out as it runs)
+                let id = &rest[..j];
+                rest = &rest[j + 1..];
+                if !rest.trim_start().starts_with('+') { out.push(id.to_string()); }
             } else { break; }
         }
     }
     out
 }
 
-/// Audit a finished package and log what it finds. Returns the count so a caller can decide.
-pub fn audit_and_log(lib: &Path, what: &str) -> usize {
-    let dangling = audit(lib);
-    for d in &dangling {
-        log::warn!("{what}: script {} asks for content '{}' that this package does not ship — \
-                    the engine resolves it to a dangling reference and draws the first animation \
-                    instead", d.asked_by, d.id);
-    }
-    dangling.len()
+/// The audit of a finished package said for a person, a line for each id, but for those already
+/// `told` of. Asked once everything is written: any earlier it reads a half-built package.
+pub fn unshipped(lib: &Path, told: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let mut by: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for d in audit(lib) { if !told(&d.id) { by.entry(d.id).or_default().push(d.asked_by); } }
+    by.into_iter().map(|(id, files)| {
+        let line = match files.as_slice() {
+            [one] => format!("{one} asks for {id}, which isn't in the project"),
+            more => format!("{} and {} more ask for {id}, which isn't in the project", more[0], more.len() - 1),
+        };
+        log::warn!("{line}");
+        line
+    }).collect()
 }
 
 #[cfg(test)]

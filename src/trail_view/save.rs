@@ -2,7 +2,7 @@ use super::*;
 
 /// the text with every comment blanked out, byte for byte, so a place found in it is the same
 /// place in the text itself.
-fn blank_comments(text: &str) -> String {
+pub(super) fn blank_comments(text: &str) -> String {
     let b = text.as_bytes();
     let mut out = b.to_vec();
     let mut i = 0;
@@ -34,7 +34,7 @@ fn with_entry_added(text: &str, entry: &str) -> Option<String> {
 }
 
 /// the text with one more item at the end of the list whose bracket is at `open`
-fn with_item_added(text: &str, code: &str, open: usize, entry: &str) -> Option<String> {
+pub(super) fn with_item_added(text: &str, code: &str, open: usize, entry: &str) -> Option<String> {
     let close = open + bracketed(code, open)?.len() - 1;
     // after the last thing written in the list (an entry, or the bracket of an empty list)
     let last = code[..close].rfind(|c: char| !c.is_whitespace())?;
@@ -342,13 +342,22 @@ pub(super) fn set_field(text: &mut String, id: &str, key: &str, value: &str) -> 
     Ok(())
 }
 
+/// what a point layer of this kind says where the file has none to go by (the fade is a new stage's)
+fn plain_point(kind: &str) -> Value {
+    match kind {
+        "ENTRANCE_POINT" | "RESPAWN_POINT" => json!({ "index": 0, "pointType": kind }),
+        "SHADOW_LIGHT_POINT" => json!({ "index": 0, "pointType": kind, "shadowFadeEndRadius": 1400.0, "shadowFadeStartRadius": 1200.0, "shadowLayerIds": [] }),
+        _ => json!({ "pointType": kind }),
+    }
+}
+
 /// one animation's layers, keyframes and symbols made to be what `shape` says:
-/// `{ animation, layers: [{ id, name, type, kind, hidden, locked, keyframes: [{ id, length, name,
-/// code, tweened, symbol: { "$id", ... } | null }] }] }`. what the file has and the shape lacks is
-/// taken out; what the shape has and the file lacks is put in, each new layer and keyframe written
-/// as one of the same type already in the file is (so it carries every field its kind has), a new
-/// symbol as the shape gives it; the lists that name them are rewritten, and a keyframe's length
-/// or symbol where they differ. nothing else in the file's text changes.
+/// `{ animation, layers: [{ id, name, type, kind, index, hidden, locked, pluginMetadata, keyframes: [{ id, length,
+/// name, code, tweened, tweenType, pluginMetadata, symbol: { "$id", ... } | null }] }] }`. what the file has and the
+/// shape lacks is taken out; what the shape has and the file lacks is put in, each new layer and keyframe written
+/// as one of the same type already in the file is (so it carries every field its kind has) with its own tween and
+/// metadata, a new symbol as the shape gives it; the lists that name them are rewritten, and a keyframe's length,
+/// symbol, code or label where they differ. nothing else in the file's text changes.
 pub(super) fn sync_shape(text: &mut String, shape: &Value) -> Result<(), String> {
     let entity: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let name = shape["animation"].as_str().ok_or("a shape needs its animation's name")?;
@@ -398,12 +407,25 @@ pub(super) fn sync_shape(text: &mut String, shape: &Value) -> Result<(), String>
                 made["keyframes"] = json!(key_ids);
                 // (a frame script layer is in the language the page says, else the one it was written as)
                 if let Some(lang) = l["language"].as_str() { made["language"] = json!(lang); }
+                // its number among the boxes or points of its kind on this animation: the one the page gave it, else the first one free
+                let number = |v: &Value| (v["type"] == ty && (v["pluginMetadata"][meta]["collisionBoxType"].as_str() == kind || v["pluginMetadata"][meta]["pointType"].as_str() == kind)).then(|| v["pluginMetadata"][meta]["index"].as_i64()).flatten();
+                let made_now: Vec<i64> = new_layers.iter().filter_map(number).collect();
+                let stays = |n: i64| had_layers.iter().any(|i| want_layers.contains(&i.as_str()) && layers.get(i).copied().and_then(number) == Some(n));
+                let asked = want.iter().filter(|o| o["id"] != lid && o["type"] == ty && o["kind"].as_str() == kind && !o["id"].as_str().is_some_and(|i| layers.contains_key(i))).filter_map(|o| o["index"].as_i64());
+                let used: Vec<i64> = had_layers.iter().filter_map(|i| layers.get(i).copied()).filter_map(number).chain(made_now.iter().copied()).chain(asked).collect();
+                let index = l["index"].as_i64().filter(|n| !made_now.contains(n) && !stays(*n)).unwrap_or_else(|| (0..).find(|i| !used.contains(i)).unwrap_or(0));
                 if let (Some(kind), "COLLISION_BOX") = (kind, ty) {
-                    // its number among the boxes of its kind on this animation: the first one free
-                    let used: Vec<i64> = had_layers.iter().filter_map(|i| layers.get(i).copied()).chain(new_layers.iter())
-                        .filter(|v| v["pluginMetadata"][meta]["collisionBoxType"] == kind).filter_map(|v| v["pluginMetadata"][meta]["index"].as_i64()).collect();
-                    let index = (0..).find(|i| !used.contains(i)).unwrap_or(0);
                     made["pluginMetadata"] = json!({ meta: { "collisionBoxType": kind, "index": index } });
+                }
+                // a point has the fields of its kind, no more and no fewer: as the one it copies has them, else one in the file, else a plain one
+                if ty == "POINT" {
+                    let mut says = match kind {
+                        None => json!({}),
+                        Some(kind) => Some(&l["pluginMetadata"][meta]).filter(|m| m["pointType"] == kind)
+                            .or_else(|| like.clone().find(of_kind).map(|v| &v["pluginMetadata"][meta])).cloned().unwrap_or_else(|| plain_point(kind)),
+                    };
+                    if says.get("index").is_some() { says["index"] = json!(index); }
+                    made["pluginMetadata"] = if kind.is_some() { json!({ meta: says }) } else { says };
                 }
                 // a line segment layer the editor reads carries its segment type; a new one with none is a structure
                 if ty == "LINE_SEGMENT" && made["pluginMetadata"][meta]["lineSegmentType"].is_null() {
@@ -422,6 +444,8 @@ pub(super) fn sync_shape(text: &mut String, shape: &Value) -> Result<(), String>
                 Some(have) => {
                     if have["length"].as_u64() != Some(length) { sets.push((kid.to_string(), "length", length.to_string())); }
                     if have.get("symbol").is_some() && have["symbol"].as_str() != sym { sets.push((kid.to_string(), "symbol", sym_text)); }
+                    let says = match ty { "FRAME_SCRIPT" => "code", "LABEL" => "name", _ => "" };
+                    if let Some(text) = k[says].as_str().filter(|t| have[says].as_str().unwrap_or("") != *t) { sets.push((kid.to_string(), says, json!(text).to_string())); }
                 }
                 None => {
                     let mut made = entity["keyframes"].as_array().into_iter().flatten().find(|v| v["type"] == ty).cloned().unwrap_or_else(|| json!({ "pluginMetadata": {}, "type": ty }));
@@ -429,8 +453,16 @@ pub(super) fn sync_shape(text: &mut String, shape: &Value) -> Result<(), String>
                     match ty {
                         "FRAME_SCRIPT" => { made["code"] = json!(k["code"].as_str().unwrap_or("")); }
                         "LABEL" => { made["name"] = json!(k["name"].as_str().unwrap_or("")); }
-                        _ => { made["symbol"] = sym.map(|i| json!(i)).unwrap_or(Value::Null); if made.get("tweened").is_some() { made["tweened"] = json!(k["tweened"].as_bool().unwrap_or(false)); } }
+                        _ => {
+                            made["symbol"] = sym.map(|i| json!(i)).unwrap_or(Value::Null);
+                            if fra_pack::tweens(ty) || made.get("tweened").is_some() {
+                                made["tweened"] = json!(k["tweened"].as_bool().unwrap_or(false));
+                                made["tweenType"] = json!(k["tweenType"].as_str().unwrap_or("LINEAR"));
+                            }
+                        }
                     }
+                    // (what is kept on a keyframe, such as a tween's step, is the new one's own, not the one it is modelled on)
+                    made["pluginMetadata"] = Some(&k["pluginMetadata"]).filter(|m| m.is_object()).cloned().unwrap_or_else(|| json!({}));
                     new_keys.push(made);
                 }
             }

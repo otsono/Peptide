@@ -48,7 +48,7 @@
     "layers/[]/pluginMetadata/com.fraymakers.FraymakersMetadata/containerType": "string",
     "layers/[]/pluginMetadata/com.fraymakers.FraymakersMetadata/index": "number",
     "layers/[]/pluginMetadata/com.fraymakers.FraymakersMetadata/lineSegmentType": ["LINE_SEGMENT_STRUCTURE"],
-    "layers/[]/pluginMetadata/com.fraymakers.FraymakersMetadata/pointType": ["ENTRANCE_POINT", "GRAB_HOLD_POINT", "PIVOT_POINT", "RESPAWN_POINT", "SHADOW_LIGHT_POINT"],
+    "layers/[]/pluginMetadata/com.fraymakers.FraymakersMetadata/pointType": ["ENTRANCE_POINT", "GRAB_HOLD_POINT", "LEDGE_HOLD_POINT", "PIVOT_POINT", "RESPAWN_POINT", "SHADOW_LIGHT_POINT"],
     "layers/[]/pluginMetadata/com.fraymakers.FraymakersMetadata/shadowFadeEndRadius": "number",
     "layers/[]/pluginMetadata/com.fraymakers.FraymakersMetadata/shadowFadeStartRadius": "number",
     "layers/[]/pluginMetadata/com.fraymakers.FraymakersMetadata/shadowLayerIds": "array",

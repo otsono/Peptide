@@ -129,15 +129,16 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
     // THE SOUNDS THE STAGE AND ITS OBJECTS PLAY. A class asks for one by name, and the engine has
     // it because the package it came in carries it. Not shipped, the ask names nothing and the
     // whole stage plays silent: no thwomp landing, no lava, no crystal breaking.
-    let shipped_sounds: std::collections::BTreeSet<String> = (|| {
+    let (shipped_sounds, mut sound_files): (std::collections::BTreeSet<String>, Vec<(String, String)>) = (|| {
         let raw = std::fs::read(&model.source).ok()?;
         let data = crate::ssf::decompress(&raw).ok()?;
         let buf = swf::decompress_swf(&data[..]).ok()?;
         let parsed = swf::parse_swf(&buf).ok()?;
         let audio = lib.join("audio");
         let sounds = crate::sound_extractor::extract_all_sounds(&parsed, &audio, id).ok()?;
-        crate::haxe_gen::generate_sound_entries(&audio, id, &sounds).ok()?;
-        Some(sounds.iter().map(|s| s.name.clone()).collect())
+        let files = crate::sound_extractor::file_names(vec![], crate::sound_extractor::names_of(&sounds));
+        crate::haxe_gen::generate_sound_entries(&audio, id, &files).ok()?;
+        Some((sounds.iter().map(|s| s.name.clone()).collect(), files))
     })().unwrap_or_default();
     // A SOUND A CLASS ASKS FOR THAT ITS OWN PACKAGE DOES NOT CARRY. The game keeps shared packages
     // loaded, and a sound resolves out of them exactly as a class does, so the ones the stage's
@@ -158,15 +159,8 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
                 let mine: Vec<_> = crate::sound_extractor::parse_sounds(&parsed)
                     .into_iter().filter(|e| want.contains(&e.name)).collect();
                 if mine.is_empty() { continue }
-                for e in &mine {
-                    let safe: String = e.name.chars()
-                        .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
-                    if crate::sound_extractor::convert_to_wav(e, &audio.join(format!("{safe}.wav"))).is_ok() {
-                        shipped_sounds.insert(e.name.clone());
-                        want.remove(&e.name);
-                    }
-                }
-                let _ = crate::haxe_gen::generate_sound_entries(&audio, id, &mine);
+                let mine = crate::sound_extractor::put_beside(mine, &mut sound_files, &audio, id);
+                for e in &mine { shipped_sounds.insert(e.name.clone()); want.remove(&e.name); }
                 log::info!("{} sounds came across from the shared '{}' package", mine.len(), pkg.id);
             }
             // and finally the game's own movie, where what its fighters share is kept
@@ -178,16 +172,9 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
                         Ok(crate::sound_extractor::parse_sounds(&p))
                     }) {
                         let mine: Vec<_> = parsed.into_iter().filter(|e| want.contains(&e.name)).collect();
-                        for e in &mine {
-                            let safe: String = e.name.chars()
-                                .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
-                            if crate::sound_extractor::convert_to_wav(e, &audio.join(format!("{safe}.wav"))).is_ok() {
-                                shipped_sounds.insert(e.name.clone());
-                                want.remove(&e.name);
-                            }
-                        }
+                        let mine = crate::sound_extractor::put_beside(mine, &mut sound_files, &audio, id);
+                        for e in &mine { shipped_sounds.insert(e.name.clone()); want.remove(&e.name); }
                         if !mine.is_empty() {
-                            let _ = crate::haxe_gen::generate_sound_entries(&audio, id, &mine);
                             log::info!("{} sounds came across from the game's own movie", mine.len());
                         }
                     }
@@ -713,6 +700,7 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
         let audio = lib.join("audio");
         std::fs::create_dir_all(&audio)?;
         if let Err(e) = crate::sound_extractor::convert_to_ogg(&t.sound, &audio.join(format!("{id}.ogg"))) {
+            crate::shared_packages::note_stage_missing(id);
             log::warn!("the stage's track '{id}' does not convert: {e}");
             continue;
         }
@@ -916,7 +904,7 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
     }
     let gone = crate::sound_extractor::ensure_project_sounds(lib.parent().unwrap_or(&lib), &asked.into_iter().collect::<Vec<_>>(), id);
     if !gone.is_empty() { log::warn!("sounds the stage's objects ask for that no package carries: {}", gone.join(", ")) }
-    crate::content_audit::audit_and_log(&lib, id);
+    gone.iter().for_each(|g| crate::shared_packages::note_stage_missing(g));
 
     // WHICH SSF2 OBJECT EACH EMITTED ELEMENT CAME FROM. Written beside the project rather than
     // inside the library, so it ships with nothing. Without it the only way to pair the two sides
@@ -1180,22 +1168,23 @@ impl<'a> EntityBuilder<'a> {
     /// gets none. SSF2 has no light to carry across -- it draws shadows as art -- so this is the
     /// stage's own geometry standing in for one: overhead, centred on the play area, which is
     /// where a light has to be for shadows to fall under fighters rather than off to one side.
-    fn add_shadow_light(&mut self, x: f64, y: f64, layer_ids: &[String], fade: (f64, f64)) {
+    fn add_shadow_light(&mut self, name: &str, index: usize, x: f64, y: f64, layer_ids: &[String], fade: (f64, f64)) {
         // the SAME symbol a working point carries. A point built without its alpha, colour and
         // rotation comes out of the build as `[x, y, null, null]` where the engine wants four
         // numbers -- the entrance points that do work read `[x, y, 1, 90]` -- so the light was
         // being written as a point the engine cannot read.
-        let sym = self.uid("sym:shadowlight");
+        let of = if index == 0 { "shadowlight" } else { name };
+        let sym = self.uid(&format!("sym:{of}"));
         self.symbols.push(json!({
             "$id": sym, "type": "POINT", "alpha": 1, "color": "0xff0000", "pluginMetadata": {},
             "x": x, "y": y, "rotation": 0
         }));
-        let kf = self.uid("kf:shadowlight");
+        let kf = self.uid(&format!("kf:{of}"));
         self.keyframes.push(json!({ "$id": kf, "length": self.frame_len, "pluginMetadata": {},
             "symbol": sym, "tweenType": "LINEAR", "tweened": false, "type": "POINT" }));
-        let lid = self.uid("layer:shadowlight");
+        let lid = self.uid(&format!("layer:{of}"));
         self.layers.push(json!({
-            "$id": lid, "hidden": false, "locked": false, "name": "Shadow Light 0", "type": "POINT",
+            "$id": lid, "hidden": false, "locked": false, "name": name, "type": "POINT",
             "keyframes": [kf],
             // EXACTLY the fields the official stage's light carries, and no others. The engine
             // reads this metadata POSITIONALLY (it is a virtual object, so the field order is the
@@ -1203,7 +1192,7 @@ impl<'a> EntityBuilder<'a> {
             // light stops being read as a light. The defaults it does not spell out are the ones
             // it wants; an empty layer list means every shadow layer on the stage.
             "pluginMetadata": { "com.fraymakers.FraymakersMetadata": {
-                "index": 0,
+                "index": index,
                 "pointType": "SHADOW_LIGHT_POINT",
                 // The FADE RADII, and a shadow does not exist without them. The engine kills a
                 // shadow outright when the light's end radius squared is under its distance
@@ -1625,7 +1614,7 @@ impl<'a> EntityBuilder<'a> {
     }
 
     /// A POINT layer (entrance / respawn). `point_type` = ENTRANCE_POINT|RESPAWN_POINT.
-    fn add_point(&mut self, name: &str, point_type: &str, index: usize, x: f64, y: f64, rotation: i64) {
+    fn add_point(&mut self, name: &str, point_type: &str, index: Option<usize>, x: f64, y: f64, rotation: Value) {
         let sym = self.uid(&format!("sym:{name}"));
         self.symbols.push(json!({
             "$id": sym, "type": "POINT", "alpha": 1, "color": "0xff0000", "pluginMetadata": {},
@@ -1634,10 +1623,11 @@ impl<'a> EntityBuilder<'a> {
         let kf = self.uid(&format!("kf:{name}"));
         self.keyframes.push(json!({ "$id": kf, "length": self.frame_len, "pluginMetadata": {}, "symbol": sym, "tweenType": "LINEAR", "tweened": false, "type": "POINT" }));
         let lid = self.uid(&format!("layer:{name}"));
+        let meta = index.map_or_else(|| json!({ "pointType": point_type }), |i| json!({ "pointType": point_type, "index": i }));
         self.layers.push(json!({
             "$id": lid, "hidden": false, "locked": false, "name": name, "type": "POINT",
             "keyframes": [kf],
-            "pluginMetadata": { "com.fraymakers.FraymakersMetadata": { "pointType": point_type, "index": index } }
+            "pluginMetadata": { "com.fraymakers.FraymakersMetadata": meta }
         }));
         self.anim_layers.push(lid);
     }
@@ -2102,7 +2092,7 @@ fn build_entity(model: &StageModel, art: &ArtRefs, carried_names: &BTreeSet<Stri
     // shadow is allowed to land. Gating the light on the mask meant a stage that draws its own
     // shadows in SSF2 (so carries no mask plane) came across with nothing to cast from, and its
     // fighters stood on the ground with no shadow at all.
-    {
+    let fade = {
         let (lx, ly) = light_place(model);
         // (a light its own code keeps over the fighters: no engine light, which cannot move; the
         // stage draws the fighters' shadows from where its code puts it, `followLight`)
@@ -2117,7 +2107,7 @@ fn build_entity(model: &StageModel, art: &ArtRefs, carried_names: &BTreeSet<Stri
         });
         let fade_start = corner(model.camera_box.as_ref()).unwrap_or(1200.0);
         let fade_end = corner(model.death_box.as_ref()).unwrap_or(fade_start * 1.5).max(fade_start);
-        if !follows { b.add_shadow_light(lx, ly, &[], (fade_start, fade_end)); }
+        if !follows { b.add_shadow_light("Shadow Light 0", 0, lx, ly, &[], (fade_start, fade_end)); }
         // the source's own mask plane where it has one; otherwise the one the stage's collision
         // implies. Either way the engine gets an animation under the name it reads the mask from.
         match &art.shadow_mask {
@@ -2125,7 +2115,8 @@ fn build_entity(model: &StageModel, art: &ArtRefs, carried_names: &BTreeSet<Stri
             None => b.add_shadow_mask_rects(SHADOW_MASK_ANIM, &mask_plate_guid(&model.id),
                                             &shadow_mask_rects(model)),
         }
-    }
+        (fade_start, fade_end)
+    };
 
     // collision: main floor (solid, with ledges at the SSF2 ledge positions) + soft
     // platforms (drop-through). Ledges grab at the floor's left/right endpoints.
@@ -2241,7 +2232,7 @@ fn build_entity(model: &StageModel, art: &ArtRefs, carried_names: &BTreeSet<Stri
             .or_else(|| model.entrances.first())
             .map(|s| (s.x, s.y, if s.face_left { 270 } else { 90 }))
             .unwrap_or((floor_cx + (i as f64 - 1.5) * 60.0, floor_top - 40.0, 90));
-        b.add_point(&format!("Entrance {i}"), "ENTRANCE_POINT", i, x, y, rot);
+        b.add_point(&format!("Entrance {i}"), "ENTRANCE_POINT", Some(i), x, y, rot.into());
     }
     // a respawn the source did not place is the matching entrance (a fighter comes back where
     // it came in), and only a stage with neither falls back to the floor's centre; the engine
@@ -2252,7 +2243,16 @@ fn build_entity(model: &StageModel, art: &ArtRefs, carried_names: &BTreeSet<Stri
             .or_else(|| model.entrances.first())
             .map(|s| (s.x, s.y, if s.face_left { 270 } else { 90 }))
             .unwrap_or((floor_cx + (i as f64 - 1.5) * 60.0, floor_top - 200.0, 90));
-        b.add_point(&format!("Respawn {i}"), "RESPAWN_POINT", i, x, y, rot);
+        b.add_point(&format!("Respawn {i}"), "RESPAWN_POINT", Some(i), x, y, rot.into());
+    }
+    // (and the points it places under names of their own, numbered after the ones above)
+    let mut next = BTreeMap::from([("ENTRANCE_POINT", 4), ("RESPAWN_POINT", 4), ("SHADOW_LIGHT_POINT", 1)]);
+    for p in &model.points {
+        let index = next.get_mut(p.kind.as_str()).map(|n| { *n += 1; *n - 1 });
+        match index.filter(|_| p.kind == "SHADOW_LIGHT_POINT") {
+            Some(i) => b.add_shadow_light(&p.name, i, p.x, p.y, &[], fade),
+            None => b.add_point(&p.name, &p.kind, index, p.x, p.y, p.rotation.into()),
+        }
     }
 
     // each SSF2 camera-background layer -> its own `parallax{i}` animation (each scrolls at its

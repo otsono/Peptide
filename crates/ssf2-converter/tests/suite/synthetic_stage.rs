@@ -10,7 +10,7 @@ use ssf2_converter::{emit_stage, Platform, Rect, SpawnPoint, StageModel};
 fn synthetic_stage(id: &str) -> StageModel {
     let spawns = |face_left: bool| {
         (0..4)
-            .map(|i| SpawnPoint { index: i, x: -150.0 + (i as f64) * 100.0, y: 0.0, face_left })
+            .map(|i| SpawnPoint { index: i, x: -150.0 + (i as f64) * 100.0, y: 0.0, face_left, sites: vec![] })
             .collect::<Vec<_>>()
     };
     StageModel {

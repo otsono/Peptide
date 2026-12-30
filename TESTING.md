@@ -174,7 +174,7 @@ every test runs and passes from the repository alone: no SSF2 packages, no insta
 files of your own, no network, nothing set in the shell. one that cannot check what it is for
 fails; it never prints "skipped" and passes. anything that needs a real game or package is a tool
 (the harnesses and sweeps in this doc), not a test. the one tool they need besides rust is
-[node](https://nodejs.org), which runs the page's JavaScript for the trail's tests.
+[node](https://nodejs.org), which runs the page's JavaScript for the trail's and the editor's tests.
 
 code that as3c compiles or the converter writes back is checked and run on our own test machine
 (`test_content::avm`). `cargo run --release -p as3c --example air` runs the same cases on a Mac's installed

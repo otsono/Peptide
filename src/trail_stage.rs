@@ -22,6 +22,10 @@ const MIDDLE: u32 = 0xA8624A;
 /// camera stops at its edges, and a fighter past them is out, in both games.
 const EDGES: (i32, i32, i32, i32) = (-1024, -768, 2048, 1024);
 
+/// of what SSF2 lays over a match, only the damage counters left
+const BARE_SSF2: &str = "var b = p0.HealthBox.parent; i = 0; while (i < b.parent.numChildren) { var o = b.parent.getChildAt(i); if (o != b && o.width > 0) o.visible = false; i = i + 1; } ";
+pub fn bare_ssf2() -> String { format!("var i = 0; {BARE_SSF2}1") }
+
 /// the same grid for SSF2, drawn by the game itself as its match begins, in place of the art of the stage it plays on: what
 /// lies behind and before the fighters is hidden, not touched, and the floor's line runs as far as that stage's floor does.
 /// the two fighters are put either side of the middle, as Fraymakers' come in, and of what the game lays over a match only
@@ -35,7 +39,7 @@ pub fn grid_ssf2() -> String {
     format!("p0.X = -23; p1.X = 23; p0.faceRight(); p1.faceLeft(); var f = p0.MC.parent; var s = f.parent; var r = s.parent; var i = 0; \
         while (i < s.numChildren) {{ var k = s.getChildAt(i); if (k != f && k.width > 0) k.visible = false; i = i + 1; }} \
         i = 0; while (i < r.getChildIndex(s)) {{ r.getChildAt(i).visible = false; i = i + 1; }} \
-        var b = p0.HealthBox.parent; i = 0; while (i < b.parent.numChildren) {{ var o = b.parent.getChildAt(i); if (o != b && o.width > 0) o.visible = false; i = i + 1; }} \
+        {BARE_SSF2}\
         for (e in [match.getCamBounds(), match.getDeathBounds()]) {{ e.x = {l}; e.y = p0.Y + {t}; e.width = {wide}; e.height = {tall}; }} \
         var g = new flash.display.Shape(); var d = g.graphics; {}var u = {}; while (u < {}) {{ {}u = u + 20; }} u = {}; while (u < {}) {{ {}u = u + 20; }} {}{}\
         g.x = f.x; g.y = f.y + p0.Y; s.addChildAt(g, 0); 1",

@@ -971,6 +971,14 @@ pub fn write(char_dir: &Path, char_pascal: &str, title: &str, f: &Fighting, firs
         crate::shared_packages::note_missing(Some(&id));
         gaps.insert(format!("the sound {id} it plays: no package carries it"));
     }
+    // what the attacks its animations show declare that nothing here takes and its code never reads
+    let shown: Vec<&Value> = attacks.entries().iter().filter(|(l, _)| f.pieces.iter().any(|p| p.label == *l)).map(|(_, a)| a).collect();
+    let mut left: BTreeMap<&str, usize> = BTreeMap::new();
+    for (k, v) in shown.iter().flat_map(|a| a.entries()) {
+        if stated(v) && !compile::attack_stats::table().takes(k) && !w.stat_keys.contains(k) { *left.entry(k.as_str()).or_default() += 1; }
+    }
+    gaps.extend(left.into_iter().map(|(k, n)| format!("declares {k} on {n} of its attacks, which nothing here takes")));
+    gaps.extend(boxes_left(shown.into_iter()));
     // (one that only reads the power it holds, writing none anywhere, never takes one: it reads none,
     // as the source's does)
     if blocks.contains("copy_power") && copy_move(f).is_none() && writes_power(f.model, f.runtime) { gaps.insert("takes powers, but no clip of its says where it swallows (its code writes no KirbyPower in a frame)".into()); }
@@ -1492,8 +1500,12 @@ fn item_box_layers(entity: &std::path::Path, key: &str, pieces: &[Piece], size: 
         }
         if ids.is_empty() { continue }
         let layer = id(format!("{tag}::layer"));
-        layers.push(serde_json::json!({ "$id": layer, "defaultAlpha": 0.5, "defaultColor": "0x00ff00", "hidden": false, "locked": false, "name": "customboxa0",
-            "pluginMetadata": { "com.fraymakers.FraymakersMetadata": { "collisionBoxType": "CUSTOM_BOX_A", "index": 0 } }, "type": "COLLISION_BOX", "keyframes": ids }));
+        // (beside a custom box a of the source's own)
+        let on: Vec<&str> = anim["layers"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).collect();
+        let named: std::collections::BTreeSet<&str> = json["layers"].as_array().into_iter().flatten().filter(|l| l["$id"].as_str().is_some_and(|i| on.contains(&i))).filter_map(|l| l["name"].as_str()).collect();
+        let index = (0..).find(|n| !named.contains(format!("customboxa{n}").as_str())).unwrap_or(0);
+        layers.push(serde_json::json!({ "$id": layer, "defaultAlpha": 0.5, "defaultColor": "0x00ff00", "hidden": false, "locked": false, "name": format!("customboxa{index}"),
+            "pluginMetadata": { "com.fraymakers.FraymakersMetadata": { "collisionBoxType": "CUSTOM_BOX_A", "index": index } }, "type": "COLLISION_BOX", "keyframes": ids }));
         added.insert(p.fm_name.clone(), layer);
     }
     if added.is_empty() { return Ok(()) }
@@ -1542,6 +1554,25 @@ fn turn_by_frame(d: &serde_json::Value, anim: &serde_json::Value, layer: &str, l
 /// (`fighter_rules.hx` `hits`), and the shield damage a box states, which a damage its code writes
 /// later is a share of
 pub(crate) const BOX_RULES: [&str; 11] = ["shieldDamage", "hitLag", "bypassGrabbed", "bypassNonGrabbed", "hasEffect", "reverse_character", "poison", "poisonInterval", "poisonLength", "onlyAffectsAir", "onlyAffectsGround"];
+
+/// whether a declared value states anything: a list or an object is not a stat, and false, 0 and -1 are
+/// how the source says none
+pub(super) fn stated(v: &Value) -> bool {
+    match v { Value::Num(n) => *n != 0.0 && *n != -1.0, Value::Bool(b) => *b, Value::Str(s) => !s.is_empty(), _ => false }
+}
+
+/// the stats the boxes of these attacks state that nothing here takes, as gaps: each with how many
+/// boxes state it (`hitbox_stats.jsonc`: no field, flag, rule or `unsaid`)
+pub(super) fn boxes_left<'a>(attacks: impl Iterator<Item = &'a Value>) -> Vec<String> {
+    let t = crate::mappings::character_hitbox_stats();
+    let taken = |k: &str| BOX_RULES.contains(&k) || t.unsaid.iter().any(|u| u == k) || t.fields.iter().any(|f| f.ssf2_keys.iter().any(|s| s == k))
+        || t.flags.iter().any(|f| f.ssf2_key == k) || t.bury.as_ref().is_some_and(|b| b.ssf2_key == k);
+    let mut left: BTreeMap<&str, usize> = BTreeMap::new();
+    for (_, b) in attacks.filter_map(|a| a.get("attackBoxes")).flat_map(|b| b.entries()) {
+        for (k, _) in b.entries().iter().filter(|(k, v)| stated(v) && !taken(k)) { *left.entry(k.as_str()).or_default() += 1; }
+    }
+    left.into_iter().map(|(k, n)| format!("declares {k} on {n} of its boxes, which this engine keeps none of")).collect()
+}
 
 /// what a fighter's box metadata carries: what a box declares that this engine keeps no field for,
 /// which the fighter's rules and its own code read back

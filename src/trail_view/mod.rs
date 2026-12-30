@@ -319,6 +319,9 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
     out["lookReads"] = json!(read_of("look."));
     out["recipeReads"] = json!(read_of("mode."));
     out["settings"] = Value::Object(known);
+    out["fighterEntity"] = json!(crate::native_project::fighter_entity(dir));
+    // (the entities of an SSF2 package a new animation can go in. null where that takes reading the package again: the library says then)
+    out["takesAnimations"] = json!(crate::native_project::takes_animations(dir));
     // (what the wizard for a new look offers: only a kit that reads them has them)
     out["textures"] = if fallbacks_has_texture { crate::trail_textures::shown(dir) } else { Value::Null };
     out["stamps"] = Value::Object(marks);
@@ -344,8 +347,9 @@ pub fn clip_nested(fraytools: &Path, folder: &str, sub: &[(u16, u16)]) -> Result
 fn package_clips(dir: &Path) -> Vec<Value> {
     if crate::native_project::native_of(dir) != crate::native_project::Native::Ssf2 { return Vec::new(); }
     let clips = crate::native_project::package_clips(dir).unwrap_or_default();
+    let defs = crate::native_project::clip_defs(dir);
     clips.iter().filter_map(|c| {
-        let path = format!("{}/{}", crate::native_project::CLIPS_DIR, crate::native_project::clip_folder(&c.name));
+        let path = crate::native_project::clip_home(&defs, &c.name);
         (!dir.join(&path).exists()).then(|| json!({ "name": c.name, "path": path, "frames": c.frames }))
     }).collect()
 }
@@ -359,7 +363,7 @@ pub(crate) fn walk(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
         .map(|e| { let p = e.path(); let folder = e.file_type().is_ok_and(|t| if t.is_symlink() { p.is_dir() } else { t.is_dir() }); (p, folder) }).collect();
     paths.sort();
     for (p, folder) in paths {
-        if folder { walk(&p, ext, out); } else if p.extension().and_then(|x| x.to_str()) == Some(ext) { out.push(p); }
+        if folder { walk(&p, ext, out); } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case(ext)) { out.push(p); }
     }
 }
 
@@ -516,7 +520,8 @@ pub(crate) fn strip_comments(text: &str) -> String {
             while i < b.len() && b[i] != '\n' { i += 1; }
         } else if c == '/' && b.get(i + 1) == Some(&'*') {
             i += 2;
-            while i + 1 < b.len() && !(b[i] == '*' && b[i + 1] == '/') { i += 1; }
+            // (its line ends are kept, so that a line is the same line without it)
+            while i + 1 < b.len() && !(b[i] == '*' && b[i + 1] == '/') { if b[i] == '\n' { out.push('\n'); } i += 1; }
             i += 2;
         } else { out.push(c); i += 1; }
     }
@@ -593,7 +598,7 @@ pub(crate) fn fields(object: &str) -> Vec<(String, String)> {
     let inner = t.strip_prefix('{').and_then(|t| t.strip_suffix('}')).unwrap_or(t);
     split_top(inner).into_iter().filter_map(|pair| {
         let colon = pair.find(':')?;
-        let key = pair[..colon].trim();
+        let key = pair[..colon].trim().trim_matches(['"', '\'']);
         if key.is_empty() || !key.chars().all(|c| c.is_alphanumeric() || c == '_') { return None; }
         let value = pair[colon + 1..].split_whitespace().collect::<Vec<_>>().join(" ");
         Some((key.to_string(), value))
@@ -836,8 +841,10 @@ fn box_key(name: &str) -> String {
 pub(crate) fn move_data(entities: &[(String, Arc<Value>)], name: &str) -> Option<(Value, Vec<String>, Option<(String, String)>)> {
     // the entity whose animation of this name places custom boxes, else the first with the name
     let has = |e: &Value| e["animations"].as_array().is_some_and(|a| a.iter().any(|x| x["name"].as_str() == Some(name)));
-    let (key, entity) = entities.iter().filter(|(_, e)| has(e))
-        .max_by_key(|(_, e)| custom_boxes(e, name))?;
+    // (of two alike, as a copy is, the fighter's, else the first)
+    let fighter = |e: &Value| e["pluginMetadata"].as_object().is_some_and(|m| m.values().any(|v| v["objectType"] == "CHARACTER"));
+    let (key, entity) = entities.iter().rev().filter(|(_, e)| has(e))
+        .max_by_key(|(_, e)| (custom_boxes(e, name), fighter(e)))?;
     one_animation(key, entity, name)
 }
 
@@ -947,6 +954,15 @@ fn animation_data(entity: &Value, anim: &Value) -> Option<(Value, Vec<String>)> 
     Some((json!({ "total": total, "syms": syms, "frames": frames, "lays": lays, "boxes": boxes, "raw": raw, "hurtTop": hurt_top, "layers": all_layers, "symbolUses": shared }), images))
 }
 
+/// the entity a thing the manifest declares is drawn from, by id: the one its stats name as their sprite, else the one of its own id
+pub(crate) fn content_sprite(project: &Path, id: &str) -> Option<String> {
+    let lib = project.join("library");
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(lib.join("manifest.json")).ok()?).ok()?;
+    let c = manifest["content"].as_array()?.iter().find(|c| c["id"].as_str() == Some(id))?;
+    let stats = c["objectStatsId"].as_str().and_then(|s| content_scripts(&lib, project)["ids"][s].as_str().map(|p| project.join(p)));
+    Some(stats.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| sprite_named(&t)).unwrap_or_else(|| id.to_string()))
+}
+
 /// what the page needs to run the project's own trail scripts instead of guessing what they
 /// draw: every scripted object the manifest declares (by content id, as written), which of
 /// them the settings script is, the pictures of each entity those scripts name, and the
@@ -985,6 +1001,14 @@ pub(crate) fn content_scripts(lib: &Path, project: &Path) -> Value {
         for (key, value) in c.as_object().into_iter().flatten() {
             let (Some(role), Some(path)) = (key.strip_suffix("Id"), value.as_str().and_then(|s| by_id.get(s))) else { continue };
             roles.entry(path.clone()).or_insert(json!({ "type": c["type"], "role": role }));
+        }
+    }
+    // (an SSF2 project's own record says which its fighter's are, and its export goes by that)
+    if let Some(f) = crate::native_project::fighter_stats(project) {
+        for (path, by, role) in [(f.hitboxes, &mut hits, "hitboxStats"), (f.attacks, &mut anim_stats, "animationStats")] {
+            let Some(path) = path else { continue };
+            by.insert(f.id.clone(), json!(path));
+            roles.entry(path).or_insert(json!({ "type": "character", "role": role }));
         }
     }
     // the names each script makes at its own top (a frame script of an entity runs among its main script's)
@@ -1176,6 +1200,7 @@ pub mod staged;
 mod tests;
 
 use library::sprite_named;
-pub use library::{file_references, library_op, place_json};
+pub(crate) use library::frame_codes;
+pub use library::{file_references, library_op, place_json, scripts_json};
 pub use save::save;
 pub use staged::trash_list;

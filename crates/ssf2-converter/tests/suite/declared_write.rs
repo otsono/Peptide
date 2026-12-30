@@ -55,6 +55,27 @@ fn a_changed_value_is_written_into_the_package_and_nothing_else_moves() {
     assert!(main.text.contains("registered.asked = 7") && main.text.contains("damage: 21.5") && main.text.contains("gravity: 1.55"), "{}", main.text);
 }
 
+/// a number, a box or an attack taken out, and a text changed: each said once, with nothing written
+#[test]
+fn what_is_taken_out_or_is_a_text_is_said() {
+    let hero = Fighter::hero().edit(|f| { f.plain = true; f.stats = format!("{}, crest: \"star\"", f.stats.trim_end().trim_end_matches(',')); });
+    let swf = ssf2_converter::ssf::decompress(&fighters_with(&[hero], |_, _| ())).unwrap();
+    let said = |change: &dyn Fn(&mut ssf2_converter::declared::Declared)| {
+        let mut want = read_from(&swf, "hero").unwrap();
+        change(&mut want);
+        let written = write_into(&swf, "hero", &want).unwrap().1;
+        assert!(written.changed.is_empty(), "{written:?}");
+        written.not_written
+    };
+    assert!(said(&|_| ()).is_empty());
+    let out = |path: &str| vec![format!("{path}: taken out, but the package still states it")];
+    assert_eq!(said(&|d| { d.stats.as_mut().unwrap().values.remove("gravity"); }), out("stats.gravity"));
+    assert_eq!(said(&|d| { d.attacks.get_mut("strong_down_attack").unwrap().hitboxes[1].remove("damage"); }), out("attacks.strong_down_attack.hitboxes.1.damage"));
+    assert_eq!(said(&|d| { d.attacks.get_mut("strong_down_attack").unwrap().hitboxes.pop(); }), out("attacks.strong_down_attack.hitboxes.1"));
+    assert_eq!(said(&|d| { d.attacks.remove("strong_down_attack"); }), out("attacks.strong_down_attack"));
+    assert_eq!(said(&|d| { d.stats.as_mut().unwrap().names.insert("crest".into(), "moon".into()); }), ["stats.crest: a text, and only numbers are written"]);
+}
+
 /// only box values changed between the two is what a running game can take in place
 #[test]
 fn box_values_alone_are_told_from_other_changes() {

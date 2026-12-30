@@ -2486,6 +2486,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                 // (along the stage: the stage casts the fighters' shadows from where it puts it, `followLight`)
                 // (its helper is the stage's own, written with the light it starts from: `native_stage`)
                 if f == "x" && self.o.stage { return Ok(vec![format!("followLightAt({val});")]) }
+                self.gaps.insert(format!("moves its light's {f}, where this engine's stage light stays as it is"));
                 Ok(vec![format!("// (not ported: the source moves its light's {f} here; this engine's stage light cannot move as it runs)")])
             }
             // the stage's camera or death bounds moved by its code: the engine's stay where the
@@ -5484,7 +5485,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                     self.util("clipAdd")?;
                     return Ok(("if (me.parentOf != null) clipRemove(me.parentOf(), me)".into(), Ty::Any));
                 }
-                if matches!(x, Expr::This) || self.is_clip(x) { return Ok(("// (not ported: a part of its clip takes itself off; this engine draws it with the rest)".into(), Ty::Any)) }
+                if matches!(x, Expr::This) || self.is_clip(x) { self.gaps.insert("takes a part of its clip off, which this engine draws into its art".into()); return Ok(("// (not ported: a part of its clip takes itself off; this engine draws it with the rest)".into(), Ty::Any)) }
                 let (v, _) = self.expr(x)?;
                 return Ok((format!("if ({v} != null && !{v}.isDisposed()) {v}.kill()"), Ty::Any));
             }
@@ -5707,7 +5708,7 @@ impl<'o, 'a> Writer<'o, 'a> {
         if from_power { named = Some(quote(&name)); found = Some((String::new(), None)); }
         let Some((stats, gone)) = found else {
             // (one with no art in this conversion shows nothing on either path)
-            //
+            self.gaps.insert(format!("the effect {name} it shows, which has no art here"));
             if self.top { return Ok((format!("// (the source shows its effect {name} here, which has no art in this conversion)"), Ty::Any)) }
             // (as a value: the effect it would keep is none)
             return Ok(("null".into(), Ty::Object));
@@ -6137,7 +6138,10 @@ impl<'o, 'a> Writer<'o, 'a> {
                 "stop" => Ok((format!("if ({who} != null) {who}.hold(true)"), Ty::Any)),
                 "setFallthrough" => Ok((format!("if ({who} != null) {who}.setFallthrough({})", a(self, 0)?), Ty::Any)),
                 // (the order a plane draws its clips in: this engine draws each piece on its own layer)
-                "swapChildren" | "swapChildrenAt" | "setChildIndex" => Ok(("// (not ported: a clip moved in its plane's drawing order; this engine draws each piece on its own layer)".into(), Ty::Any)),
+                "swapChildren" | "swapChildrenAt" | "setChildIndex" => {
+                    self.gaps.insert("moves a clip in its plane's drawing order, where this engine draws each piece on its own layer".into());
+                    Ok(("// (not ported: a clip moved in its plane's drawing order; this engine draws each piece on its own layer)".into(), Ty::Any))
+                }
                 // (a clip taken out of its plane: one that draws nothing, a region its code reads and
                 // takes off, is gone with nothing to show)
                 // (a clip its code made from the library taken out, `libClips`; any other is a clip with
@@ -6331,7 +6335,7 @@ impl<'o, 'a> Writer<'o, 'a> {
             ("setState", [st]) if !mine => {
                 let name = self.state_name(st)?;
                 // (one this engine's fighters have none of: nothing)
-                let Some(to) = states().get(&name).and_then(|s| s.enter.clone()) else { return Ok((format!("// (not ported: the source puts a fighter in its {name} state here, which this engine's fighters have none of)"), Ty::Any)) };
+                let Some(to) = states().get(&name).and_then(|s| s.enter.clone()) else { self.gaps.insert(format!("puts a fighter in its {name} state, which this engine's fighters have none of")); return Ok((format!("// (not ported: the source puts a fighter in its {name} state here, which this engine's fighters have none of)"), Ty::Any)) };
                 return Ok((format!("{who}.toState({to})"), Ty::Any));
             }
             // another projectile's own stats written: the engine's own stat on it, and through the
@@ -6372,7 +6376,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                         kept.push(format!("{id}.set({v});"));
                         continue;
                     }
-                    let Some(t) = calls().item_stats.get(k).cloned() else { continue };
+                    let Some(t) = calls().item_stats.get(k).cloned() else { self.gaps.insert(format!("writes its item stat {k}, which this engine keeps none of")); continue };
                     let (v, _) = self.expr(v)?;
                     // (one the item handler keeps itself is a statement of its own, `;` ended)
                     if t.ends_with(';') { kept.push(t.replace("{v}", &v)); } else { set.push(self.stat_code(&t, &v)); }
@@ -6401,6 +6405,7 @@ impl<'o, 'a> Writer<'o, 'a> {
             // attack stats written on another object, that this engine keeps none of: nothing here
             ("updateAnimationStats" | "updateAttackStats", [Expr::Object(pairs)]) if !mine && self.o.fighter
                 && pairs.iter().all(|(k, _)| matches!(k, Expr::Str(k) if !super::attack_stats::table().maps(k) && k != "refreshRate")) => {
+                for (k, _) in pairs { if let Expr::Str(k) = k { self.gaps.insert(format!("writes another object's attack stat {k}, which this engine keeps none of")); } }
                 return Ok(("// (not ported: attack stats this engine keeps none of, written on another object)".into(), Ty::Any));
             }
             // (a hit with nobody behind it, as a hold ending tells of one, has no one to ask)
@@ -7363,7 +7368,7 @@ self.playFrameLabel({})", quote(f))); }
             // its state, set and tested by the source's names (`runtime/states.jsonc`)
             ("setState", [st]) => {
                 let name = self.state_name(st)?;
-                let Some(to) = states().get(&name).and_then(|s| s.enter.clone()) else { return Ok((format!("// (not ported: the source puts it in its {name} state here, which this engine's fighters have none of)"), Ty::Any)) };
+                let Some(to) = states().get(&name).and_then(|s| s.enter.clone()) else { self.gaps.insert(format!("puts itself in its {name} state, which this engine's fighters have none of")); return Ok((format!("// (not ported: the source puts it in its {name} state here, which this engine's fighters have none of)"), Ty::Any)) };
                 Ok((format!("self.toState({to})"), Ty::Any))
             }
             // the item it holds: one its own code made (no other here is held by a fighter)

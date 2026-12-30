@@ -2,8 +2,9 @@
 // declared stats go into its animation's AnimationStats; a write its code makes while it plays
 // (`updateAttackStats({...})`) becomes `updateAnimationStats({...})` on the spot. one written just
 // before a jump to a label that starts another animation is that animation's own stat too (the
-// engine drops a write when the animation changes): a landing's steering. a stat with no row here
-// is said in the fighter's gaps.
+// engine drops a write when the animation changes): a landing's steering. a declared stat
+// with no row here, that `elsewhere` does not list and its code does not read, is said in the
+// fighter's gaps.
 //
 // each row: the engine field it sets and how its value converts.
 //   bool      the value, as true or false
@@ -239,6 +240,28 @@
         "\thandled.set(true);",
         "}"
       ] }
+  },
+  // the declared stats with no row above that leave no gap: where each is done, or why it needs nothing
+  "elsewhere": {
+    "cancel": "letting its button go cuts it short (emit::mod)",
+    "refreshRate": "its boxes hit again on a timer (emit::native_fighter)",
+    "reenableTimer": "what turns the attack off and on again (fighter_rules.hx)",
+    "linkFrames": "it goes on in its air version off the floor (haxe_gen, emit::mod)",
+    "parentAttack": "which button its charge reads (emit::mod)",
+    "customChargeGlow": "what a kept charge shows (emit::mod)",
+    "attackSound*": "played by the clip's code",
+    "attackVoice*": "played by the clip's code",
+    "cancelSoundOnEnd": "its sounds stop as it ends (emit::attack_reads)",
+    "cancelVoiceOnEnd": "its voices stop as it ends (emit::attack_reads)",
+    "chargeClick": "a charge is held here whether it states this or not",
+    "maintainSpeed": "an attack keeps the speed it starts with here, unless `resetMovement`",
+    "canUseInAir": "this engine starts an attack in the air by its own aerials and specials",
+    // (how a computer player uses it: no computer play is converted, which its AiScript says)
+    "cpuAttackQueue": "computer play",
+    "disableForCPU": "computer play",
+    "isRecoveryMove": "computer play",
+    "isHorizontalRecoveryMove": "computer play",
+    "isLongRangeMove": "computer play"
   },
   // what an attack that states nothing has: it goes off a floor's edge and ends once airborne
   "defaults": { "leaveGroundType": "LeaveGroundType.NONE", "slideOff": true },

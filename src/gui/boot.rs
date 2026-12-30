@@ -304,15 +304,16 @@ pub(super) fn run_convert(json: &str, proxy: &EventLoopProxy<Ev>) {
     let ran = if project { crate::native_project::convert_project(&opts.input.clone(), &opts.output, replace, &opts.packages) } else { crate::native_project::convert_new(opts, native, replace) };
     match ran {
         Ok(summary) => {
-            // Build a JSON result: project dir, chars, .fraytools files, warnings.
+            // Build a JSON result: project dir, chars, .fraytools files, warnings, what is left out.
             let files: Vec<String> = summary.fraytools_files.iter()
                 .map(|p| p.display().to_string()).collect();
             let result = format!(
-                "{{\"projectDir\":{},\"characters\":{},\"files\":{},\"warnings\":{},\"missing\":{}}}",
+                "{{\"projectDir\":{},\"characters\":{},\"files\":{},\"warnings\":{},\"leftOut\":{},\"missing\":{}}}",
                 js_str(&summary.project_dir.display().to_string()),
                 js_array(&summary.characters),
                 js_array(&files),
                 js_array(&summary.warnings),
+                js_array(&summary.left_out),
                 serde_json::to_string(&summary.missing).unwrap_or_else(|_| "{}".into()),
             );
             let _ = proxy.send_event(Ev::Js(format!(
@@ -382,6 +383,20 @@ pub(crate) fn apply_default_linux_env_vars() {
     set_default_env_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1", true);
 }
 
+fn kept_in_ssf2(project: &std::path::Path) -> bool {
+    project.parent().is_some_and(|d| crate::native_project::native_of(d) == crate::native_project::Native::Ssf2)
+}
+
+/// a project's package written to its publish folders, and what to say of it: of a project kept in SSF2's format its own
+/// package, with the edits it could not take. `boot`: the package Fraymakers is about to start with, whatever it is kept in
+fn published(project: &std::path::Path, boot: bool) -> anyhow::Result<Vec<String>> {
+    if boot || !kept_in_ssf2(project) {
+        return crate::pack::pack(&["--project".to_string(), project.display().to_string()]);
+    }
+    let out = crate::native_project::export_ssf(project, false)?;
+    Ok(out.skipped.into_iter().chain(out.built.not_written()).collect())
+}
+
 /// `@@pack:<json>`: the package built from the project's library, in-process, and written to
 /// every publish folder the project names (the game's custom folder among them). the same
 /// packer the verify gates publish with.
@@ -394,14 +409,10 @@ pub(super) fn run_pack(json: &str, proxy: &EventLoopProxy<Ev>) {
         "window.onPackProgress && onPackProgress({})", js_str(&format!("Publishing {project}…")))));
     // an absolute path, whatever the page was handed: the packer resolves the library beside it
     let project = std::path::absolute(&project).map(|p| p.display().to_string()).unwrap_or(project);
-    let argv = vec!["--project".to_string(), project.clone()];
-    // (`own`: again to the folders just allowed. of an SSF2 project those get its own package, not its Fraymakers one)
     let at = std::path::Path::new(&project);
     crate::native_project::opened(at);
-    let ssf2 = at.parent().is_some_and(|d| crate::native_project::native_of(d) == crate::native_project::Native::Ssf2);
-    let own = ssf2 && serde_json::from_str::<serde_json::Value>(json).is_ok_and(|v| v["own"] == true);
-    let done = if own { crate::native_project::export_ssf(at, false).map(|out| out.skipped) } else { crate::pack::pack(&argv) };
-    let js = match done {
+    let boot = serde_json::from_str::<serde_json::Value>(json).is_ok_and(|v| v["boot"] == true);
+    let js = match published(at, boot) {
         Ok(warnings) => {
             let mut msg = format!("Published {project} to its publish folders");
             for w in &warnings { msg.push_str(&format!("\nWarning: {w}")); }
@@ -410,7 +421,8 @@ pub(super) fn run_pack(json: &str, proxy: &EventLoopProxy<Ev>) {
         Err(e) => format!("window.onPackResult && onPackResult(false, {})", js_str(&e.to_string())),
     };
     let _ = proxy.send_event(Ev::Js(js));
-    if own || !ssf2 { publish_ask(std::path::Path::new(&project), proxy); }
+    // (the folders of its own package had nothing to do with that boot)
+    if !(boot && kept_in_ssf2(at)) { publish_ask(at, proxy); }
 }
 
 /// the publish folders outside the project and the game, asked about once a publish has skipped them
@@ -704,5 +716,24 @@ pub(super) fn route_reply(line: &str, proxy: &EventLoopProxy<Ev>) {
         return; // other channels (charIcon) only stream
     }
     let _ = proxy.send_event(Ev::Line(line.to_string()));
+}
+
+#[cfg(test)]
+mod publish_tests {
+    /// Publish on a project kept in SSF2's format writes the package it is, not one converted for Fraymakers, and says
+    /// what that package has not got
+    #[test]
+    fn an_ssf2_project_publishes_its_own_package() {
+        let mine = crate::native_project::tests::hero().copy("publish-own");
+        let not = |said: Vec<String>| said.into_iter().filter(|w| w.starts_with("not written")).collect::<Vec<_>>();
+        assert!(not(super::published(&mine.project, false).unwrap()).is_empty());
+        let made: Vec<_> = std::fs::read_dir(mine.dir.join("build")).unwrap().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+        assert!(matches!(&made[..], [one] if one.extension().is_some_and(|x| x == "ssf")), "{made:?}");
+        assert!(!mine.dir.join("build/translated").exists());
+        // (its shot's file taken out, which the package keeps)
+        let shot = crate::native_project::frame_scripts(&mine.dir).into_iter().find(|s| s.class == "hero_fla.Flying_40").expect("the shot's clip").entity;
+        std::fs::remove_file(mine.dir.join(&shot)).unwrap();
+        assert!(not(super::published(&mine.project, false).unwrap()).iter().any(|w| w.contains(&format!("{}: taken out", shot.display()))));
+    }
 }
 

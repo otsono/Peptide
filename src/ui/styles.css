@@ -909,6 +909,7 @@
   .tv-stage .tv-corner,.tv-stage .tv-strip{opacity:var(--near,.3);transition:opacity .12s;}
   #live-roll .ds{font-weight:var(--w-bold);letter-spacing:.02em;} #live-roll .dbg{font-size:var(--fs-label);color:var(--muted);white-space:normal;margin-top:2px;}
   #live-clip{display:flex;align-items:center;gap:1px;font-size:var(--fs-callout);color:var(--label);font-variant-numeric:tabular-nums;} #live-clip[hidden]{display:none;}
+  #live-move{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-callout);color:var(--label);} #live-move[hidden]{display:none;}
   #live-volume{width:72px;margin:0 6px 0 2px;}
   .tv-strip .sep{width:1px;height:18px;background:var(--border);margin:0 4px;}
   .tv-strip .tv-ic.rec{color:#fff;background:var(--red);animation:tvrec 1.1s ease-in-out infinite;}
@@ -1111,6 +1112,7 @@
   .ask h3{margin:0 0 6px;font-size:var(--fs-body);font-weight:var(--w-semibold);} .ask p{margin:0 0 16px;color:var(--muted);font-size:var(--fs-body);line-height:1.45;}
   .ask .ask-list{margin:-8px 0 16px;padding-left:18px;max-height:30vh;overflow:auto;font-family:var(--mono);font-size:var(--fs-callout);line-height:1.5;}
   .ask .row{display:flex;justify-content:flex-end;gap:8px;}
+  .ask .send{display:grid;gap:8px;margin:6px 0 16px;} .ask .send+p{margin-top:-6px;} .ask [hidden]{display:none;}
   .ask .note{margin:-10px 0 16px;color:var(--muted);font-size:var(--fs-callout);font-variant-numeric:tabular-nums;}
   .app-key{margin-left:8px;font:inherit;font-size:var(--fs-label);opacity:.6;letter-spacing:.02em;}
   /* the left column's panels are tabs: one shows at a time, each closes on its x and comes back from the View menu */
@@ -2039,7 +2041,7 @@
 .app-log{ flex:none; max-height:34%; overflow-y:auto; display:flex; flex-direction:column; gap:1px; padding:4px 8px; border-bottom:1px solid var(--sep); }
 .app-log:empty{ display:none; }
 .app-log .ln{ display:flex; gap:8px; font-family:var(--mono); font-size:var(--fs-label); color:var(--label); white-space:pre-wrap; word-break:break-word; user-select:text; }
-.app-log .ln .at{ flex:none; color:var(--label-3); } .app-log .ln.err .tx{ color:var(--danger, #e5534b); } .app-log .ln.ok .tx{ color:var(--green, #57ab5a); }
+.app-log .ln .at{ flex:none; color:var(--label-3); } .app-log .ln.err .tx{ color:var(--danger, #e5534b); } .app-log .ln.ok .tx{ color:var(--green, #57ab5a); } .app-log .ln.warn .tx{ color:var(--orange); }
 /* the Live loading card, over the panels in the middle of the stage (under dialogs and menus alone) */
 .stage-load-card.over{ position:fixed; z-index:690; transform:translate(-50%,-50%); }
 /* a card's picture fills the card's width, whatever its button lays its content out as */
@@ -2067,7 +2069,7 @@ input, textarea, select, [contenteditable], [contenteditable] *, .live-out, .liv
 .tv-seqtab.on{background:color-mix(in srgb, var(--accent) 22%, var(--code-bg));color:var(--ink);border-color:color-mix(in srgb, var(--accent) 55%, var(--border));}
 .tv-seqtab.lift{z-index:3;transition:none;cursor:grabbing;box-shadow:0 2px 8px rgba(0,0,0,.35);}
 .tv-seqtab .dk-x{width:16px;height:16px;opacity:.5;} .tv-seqtab:hover .dk-x{opacity:1;}
-.tv-item.in-seq{background:color-mix(in srgb, var(--accent) 12%, transparent);} .tv-item .seq-n{margin-left:auto;padding:0 6px;border-radius:8px;font-size:var(--fs-caption);background:color-mix(in srgb, var(--accent) 30%, transparent);color:var(--ink);}
+.tv-item.cut .nm{opacity:.45;} .tv-item.in-seq{background:color-mix(in srgb, var(--accent) 12%, transparent);} .tv-item .seq-n{margin-left:auto;padding:0 6px;border-radius:8px;font-size:var(--fs-caption);background:color-mix(in srgb, var(--accent) 30%, transparent);color:var(--ink);}
 /* a card waits black until its picture is ready, then fades into its colour and its pose */
 .home-card .art{transition:background-color .4s ease;} .home-card .art>*{transition:opacity .4s ease;}
 .home-card .art.wait{background-color:#000!important;background-image:none!important;} .home-card .art.wait>*{opacity:0!important;} .home-card .art.wait::before{opacity:0;}

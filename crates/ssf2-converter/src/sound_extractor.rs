@@ -442,6 +442,35 @@ pub(crate) fn encode_adpcm(samples: &[i16], channels: usize) -> Vec<u8> {
 
 // ─── Bulk extract all sounds from a character ────────────────────────────────
 
+/// each sound's id, and the name of its file: the id, numbered where another's differs from it only in capitals, which most
+/// disks take as one name. after the ones there are already (`had`)
+pub fn file_names<'a>(mut had: Vec<(String, String)>, names: impl IntoIterator<Item = &'a str>) -> Vec<(String, String)> {
+    for name in names {
+        let id: String = name.chars().map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+        let file = had.iter().find(|h| h.0 == id).map(|h| h.1.clone()).unwrap_or_else(|| std::iter::once(id.clone()).chain((2..).map(|n| format!("{id}_{n}")))
+            .find(|f| !had.iter().any(|h| h.1.to_lowercase() == f.to_lowercase())).unwrap_or_default());
+        had.push((id, file));
+    }
+    had
+}
+
+pub fn names_of(sounds: &[SoundEntry]) -> impl Iterator<Item = &str> { sounds.iter().map(|s| s.name.as_str()) }
+
+/// each of `sounds` as a file in `audio_dir` under a name none of `had` has, with its content entry: the ones written
+pub fn put_beside(sounds: Vec<SoundEntry>, had: &mut Vec<(String, String)>, audio_dir: &Path, content_id: &str) -> Vec<SoundEntry> {
+    let (mut mine, mut files) = (Vec::new(), Vec::new());
+    for e in sounds {
+        let Some((id, file)) = file_names(had.clone(), [e.name.as_str()]).pop() else { continue };
+        if convert_to_wav(&e, &audio_dir.join(format!("{file}.wav"))).is_ok() {
+            had.push((id.clone(), file.clone()));
+            files.push((id, file));
+            mine.push(e);
+        }
+    }
+    if !files.is_empty() { let _ = crate::haxe_gen::generate_sound_entries(audio_dir, content_id, &files); }
+    mine
+}
+
 pub fn extract_all_sounds(swf: &swf::Swf, out_dir: &Path, char_id: &str) -> Result<Vec<SoundEntry>> {
     let sounds = parse_sounds(swf);
     if sounds.is_empty() {
@@ -454,12 +483,7 @@ pub fn extract_all_sounds(swf: &swf::Swf, out_dir: &Path, char_id: &str) -> Resu
     let mut ok = 0usize;
     let mut skip = 0usize;
 
-    for entry in &sounds {
-        // Sanitize name for filesystem
-        let safe_name: String = entry.name.chars()
-            .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
-            .collect();
-
+    for (entry, (_, safe_name)) in sounds.iter().zip(file_names(vec![], names_of(&sounds))) {
         let out_path = out_dir.join(format!("{}.wav", safe_name));
 
         if out_path.exists() {
@@ -532,9 +556,10 @@ pub fn sound_ids_named_in(code: &str) -> Vec<String> {
 /// carries every borrowed sound at once.
 ///
 /// Returns what it found, already written into `audio_dir`; `want` is left holding whatever no
-/// package carries.
+/// package carries, and `had` is the sounds there already (each one's id and file).
 pub fn pull_shared_sounds(
     want: &mut std::collections::BTreeSet<String>,
+    mut had: Vec<(String, String)>,
     audio_dir: &Path,
     content_id: &str,
 ) -> Vec<SoundEntry> {
@@ -542,17 +567,9 @@ pub fn pull_shared_sounds(
     let _ = std::fs::create_dir_all(audio_dir);
     let mut got: Vec<SoundEntry> = Vec::new();
     let mut take = |found: Vec<SoundEntry>, from: &str, want: &mut std::collections::BTreeSet<String>| {
-        let mut mine = Vec::new();
-        for e in found {
-            let safe: String = e.name.chars()
-                .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
-            if convert_to_wav(&e, &audio_dir.join(format!("{safe}.wav"))).is_ok() {
-                want.retain(|w| !wanted_as(w, &e.name));
-                mine.push(e);
-            }
-        }
+        let mine = put_beside(found, &mut had, audio_dir, content_id);
+        want.retain(|w| !mine.iter().any(|e| wanted_as(w, &e.name)));
         if !mine.is_empty() {
-            let _ = crate::haxe_gen::generate_sound_entries(audio_dir, content_id, &mine);
             log::info!("{} sounds came across from {from}", mine.len());
             got.extend(mine);
         }
@@ -709,24 +726,27 @@ fn serial_of(name: &str) -> i32 {
 fn wanted_as(want: &str, name: &str) -> bool { want.strip_suffix('*').map_or(want == name, |head| name.starts_with(head)) }
 
 /// Make sure a project carries each sound a script it ships plays by content id: one the project
-/// has no `<id>.wav` for, anywhere under its `library/audio`, is brought across from the game's
+/// has no file for, anywhere under its `library/audio`, is brought across from the game's
 /// packages into `library/audio`. What none carries is returned.
 pub fn ensure_project_sounds(project: &Path, ids: &[String], content_id: &str) -> Vec<String> {
     let audio = project.join("library/audio");
-    let mut have = std::collections::BTreeSet::new();
+    // (each one's id is in its entry; its file can be called something else)
+    let mut have: Vec<(String, String)> = Vec::new();
     let mut dirs = vec![audio.clone()];
     while let Some(d) = dirs.pop() {
         for f in std::fs::read_dir(&d).into_iter().flatten().flatten() {
             let p = f.path();
             if p.is_dir() { dirs.push(p); continue }
             if p.extension().and_then(|e| e.to_str()) == Some("wav") {
-                if let Some(s) = p.file_stem().and_then(|s| s.to_str()) { have.insert(s.to_string()); }
+                let Some(s) = p.file_stem().and_then(|s| s.to_str()) else { continue };
+                let id = std::fs::read(p.with_extension("wav.meta")).ok().and_then(|t| serde_json::from_slice::<serde_json::Value>(&t).ok()).and_then(|m| m["id"].as_str().map(str::to_string));
+                have.push((id.unwrap_or_else(|| s.to_string()), s.to_string()));
             }
         }
     }
-    let mut want: std::collections::BTreeSet<String> = ids.iter().filter(|i| !have.iter().any(|h| wanted_as(i, h))).cloned().collect();
+    let mut want: std::collections::BTreeSet<String> = ids.iter().filter(|i| !have.iter().any(|h| wanted_as(i, &h.0))).cloned().collect();
     if want.is_empty() { return Vec::new() }
-    pull_shared_sounds(&mut want, &audio, content_id);
+    pull_shared_sounds(&mut want, have, &audio, content_id);
     want.into_iter().collect()
 }
 
@@ -759,6 +779,20 @@ mod tests {
 
     fn sound(fmt: u8, stereo: bool, bits16: bool, sample_count: u32, data: Vec<u8>) -> SoundEntry {
         SoundEntry { char_id: 1, name: "test".into(), fmt, sample_rate: 22050, bits16, stereo, sample_count, data }
+    }
+
+    #[test]
+    fn sounds_named_alike_but_for_capitals_each_have_a_file() {
+        let want = [("hit", "hit"), ("Hit", "Hit_2"), ("hit", "hit"), ("hop", "hop")].map(|(a, b)| (a.to_string(), b.to_string()));
+        assert_eq!(file_names(vec![], ["hit", "Hit", "hit", "hop"]), want);
+        // (one brought in beside them too, and both files and entries are there)
+        let dir = std::env::temp_dir().join(format!("peptide-sounds-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut had = vec![("hop".to_string(), "hop".to_string())];
+        let got = put_beside(["Hop", "HOP"].iter().map(|n| SoundEntry { name: n.to_string(), ..sound(0, false, true, 2, vec![0, 0, 0, 0]) }).collect(), &mut had, &dir, "hero");
+        let id = |f: &str| serde_json::from_slice::<serde_json::Value>(&std::fs::read(dir.join(format!("{f}.wav.meta"))).unwrap()).unwrap()["id"].as_str().unwrap().to_string();
+        assert_eq!((got.len(), id("Hop_2"), id("HOP_3"), dir.join("hop.wav").exists()), (2, "Hop".to_string(), "HOP".to_string(), false));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// bits written most significant first, the way an ADPCM sound is laid out

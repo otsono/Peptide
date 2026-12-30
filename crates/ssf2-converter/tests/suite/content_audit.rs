@@ -1,6 +1,6 @@
 //! The audit that would have caught a converted move drawing the character's revival platform:
 //! a script asking for content the package does not ship.
-use ssf2_converter::content_audit::{audit, content_ids};
+use ssf2_converter::content_audit::{audit, content_ids, unshipped};
 
 fn write(p: &std::path::Path, s: &str) {
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -23,12 +23,19 @@ fn flags_an_id_the_package_does_not_ship() {
     write(&lib.join("audio/real_sound.wav"), "RIFF");
     write(&lib.join("scripts/Script.hx"),
           "AudioClip.play(self.getResource().getContent(\"real_sound\"));\n\
+           var n = self.getResource().getContent(\"step_\" + k);\n\
            match.createVfx(new VfxStats({ spriteContent: self.getResource().getContent(\"effect_land\") }));\n");
 
     let found = audit(&lib);
     let ids: Vec<&str> = found.iter().map(|d| d.id.as_str()).collect();
     assert_eq!(ids, vec!["effect_land"], "should flag only the id nothing ships: {found:?}");
     assert_eq!(found[0].asked_by, "Script.hx");
+
+    // said once for an id, whatever number of files ask for it, and not again where it is told already
+    write(&lib.join("scripts/Shot.hx"), "self.getResource().getContent(\"effect_land\");\nself.getResource().getContent(\"boom\");\n");
+    assert_eq!(unshipped(&lib, &|_| false), ["Shot.hx asks for boom, which isn't in the project", "Script.hx and 1 more ask for effect_land, which isn't in the project"]);
+    let missing = ssf2_converter::Missing { borrowed: vec!["boom".into()], ..Default::default() };
+    assert_eq!(ssf2_converter::convert::told_of(dir.path(), &missing).1, ["Script.hx and 1 more ask for effect_land, which isn't in the project"]);
 }
 
 #[test]

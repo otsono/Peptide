@@ -40,7 +40,9 @@ hit box stats, collision boxes, sounds, costumes and colours, and a script edito
 autocomplete and error checks. it works on projects Peptide didn't convert. **Export**
 builds the `.fra` straight into Fraymakers' custom folder, or an SSF2 project as a DAT, SSF or
 SWF. **Quick Export** does it for every publish folder at once. GIF and Aseprite files come in
-as their frames.
+as their frames, and **Align to Stage** stands them on the ground the way the character's other art
+stands. pick several keyframes, or whole layers and trails of any kind,
+to move, size, align or flip them together.
 
 ### ⚔️ add trails to moves
 pick a style for a sword swing or a kick, set its color and size, and watch it on the move as
@@ -110,7 +112,7 @@ peptide convert mario.ssf      # → a Fraymakers character you can keep buildin
 opening an `.ssf` or `.swf` in the app instead makes a FrayTools project that keeps
 SSF2's own code and publishes back to SSF2: fighters, stages, music and the game's shared
 packages. its animations are the file's own frame labels. File → Convert to Fraymakers makes a
-Fraymakers copy of it later, your edits included. New Project → SSF2 starts a fighter, stage or
+Fraymakers copy of it later, your edits included (all but trails, which are added again there). New Project → SSF2 starts a fighter, stage or
 music project from the official template, written in SSF2's code. a music package converts to a
 Fraymakers music project. when a file uses things kept in other SSF2 files (`misc.ssf`'s costumes,
 another fighter's projectile or sound) and they aren't beside it or in your SSF2 install, Peptide

@@ -69,8 +69,9 @@ fn trail_list_into(project_dir: &Path) -> Result<()> {
     let lib = project_dir.join("library");
     if crate::trail_view::trail_scripts(&lib).2.is_some() { return Ok(()); }
     // (publishing needs to know where each animation's frames are in the package: said now, not once trails are drawn)
+    crate::native_project::imported_ensure(project_dir)?;
     let stats: Value = std::fs::read_to_string(crate::places::at(project_dir, "conversion_stats.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    if !stats["clip_frames"].is_object() { bail!("this project was imported before Peptide kept where each animation's frames are in the package: import it again to give it trails"); }
+    if !stats["clip_frames"].is_object() { bail!("where each animation's frames are in the package isn't kept in this project: import it again to give it trails"); }
     let fighter = crate::trail_view::fighter_folder(&lib).unwrap_or_else(|| lib.join("scripts"));
     let at = std::iter::once("Trails.hx".to_string()).chain((2..).map(|n| format!("Trails{n}.hx"))).map(|n| fighter.join(n)).find(|p| !p.exists()).unwrap_or_else(|| fighter.join("Trails.hx"));
     std::fs::create_dir_all(&fighter)?;
@@ -81,12 +82,14 @@ fn trail_list_into(project_dir: &Path) -> Result<()> {
 }
 
 /// what the trail put into a package: the classes it starts from, and the moves it draws on
-pub struct TrailIn { pub hooked: Vec<String>, pub moves: usize }
+/// (and the listed moves it can't: `missing`)
+pub struct TrailIn { pub hooked: Vec<String>, pub moves: usize, pub missing: Vec<String> }
 
 /// the package with the trail plugin in it, when the project lists trails: its code compiled, its
 /// pictures linked, the project's list, boxes and animations as tables, and a call to start it from
-/// each fighter's own `initialize`. `None` when the project lists no trails.
-pub fn trail_into_ssf2(project_dir: &Path, swf: &[u8]) -> Result<Option<(Vec<u8>, TrailIn)>> {
+/// each fighter's own `initialize`. `None` when the project lists no trails. `renames` is the fighter's labels
+/// the project gave another name (as imported, to its name now), and `new` the ones it added.
+pub fn trail_into_ssf2(project_dir: &Path, swf: &[u8], renames: &BTreeMap<String, String>, new: &[&str]) -> Result<Option<(Vec<u8>, TrailIn)>> {
     let lib = project_dir.join("library");
     let (_, _, lister) = crate::trail_view::trail_scripts(&lib);
     let Some((_, code)) = lister else { return Ok(None) };
@@ -122,11 +125,20 @@ pub fn trail_into_ssf2(project_dir: &Path, swf: &[u8]) -> Result<Option<(Vec<u8>
         .context("the trail needs the import's record of the package's animations (conversion_stats.json)")?)?;
     let ranges = stats["clip_frames"].as_object().ok_or_else(|| anyhow!("this project was imported before Peptide kept where each animation's frames are in the package: import it again"))?;
     let mut animations = String::new();
-    for (name, r) in ranges.iter().filter(|(name, _)| moves.contains(name)) {
+    // (the record has the names the package came with: each by its name now, which its label has too)
+    let now = |name: &str| renames.get(name).cloned().unwrap_or_else(|| name.to_string());
+    let mut missing = moves.clone();
+    for (name, r) in ranges.iter().map(|(name, r)| (now(name), r)).filter(|(name, _)| moves.contains(name)) {
         // (a part played backwards or with frames added from the clip's start is not where the frame the clip shows says)
         if r["head"].as_u64().unwrap_or(0) > 0 { continue; }
-        let Some(clip) = r["clip"].as_str() else { continue };
-        animations.push_str(&format!("{}: [{}, {}, {}], ", json_str(name), json_str(clip), r["from"].as_u64().unwrap_or(0), r["to"].as_i64().unwrap_or(-1)));
+        let Some(clip) = r["clip"].as_str().map(now) else { continue };
+        animations.push_str(&format!("{}: [{}, {}, {}], ", json_str(&name), json_str(&clip), r["from"].as_u64().unwrap_or(0), r["to"].as_i64().unwrap_or(-1)));
+        missing.retain(|m| *m != name);
+    }
+    // (one the project added is a label of its own, playing the whole of its clip)
+    for name in new.iter().filter(|n| moves.iter().any(|m| m == *n)) {
+        animations.push_str(&format!("{0}: [{0}, 0, -1], ", json_str(name)));
+        missing.retain(|m| m != name);
     }
 
     // the pictures the trail draws with
@@ -171,7 +183,78 @@ pub fn trail_into_ssf2(project_dir: &Path, swf: &[u8]) -> Result<Option<(Vec<u8>
     let with_code = ssf2_converter::package_code::add_code(swf, "peptide.trail", &abc, &pictures)?;
     let (out, hooked) = ssf2_converter::package_code::call_from(&with_code, "SSF2Character", "initialize", ("peptide.trail", "Ssf2Trail", "attach"))?;
     if hooked.is_empty() { bail!("the package has no fighter whose start the trail can be put in (a class extending SSF2Character with an initialize of its own)"); }
-    Ok(Some((out, TrailIn { hooked, moves: moves.len() })))
+    Ok(Some((out, TrailIn { hooked, moves: moves.len() - missing.len(), missing })))
+}
+
+/// the trails of a project kept in SSF2's code put in `made`, the Fraymakers project converted from its package: the kit,
+/// its textures and its list, each move by the animations the conversion made of it. `renames` and `new` as for
+/// `trail_into_ssf2`. what could not be put there
+pub fn trails_converted(project_dir: &Path, made: &Path, renames: &BTreeMap<String, String>, new: &[&str]) -> Result<Vec<String>> {
+    let Some((_, code)) = crate::trail_view::trail_scripts(&project_dir.join("library")).2 else { return Ok(Vec::new()) };
+    let entries = crate::trail_view::list_after(&code, "exports.trails").unwrap_or_default();
+    if entries.is_empty() { return Ok(Vec::new()) }
+    let ranges = |dir: &Path| -> Result<serde_json::Map<String, Value>> {
+        let stats: Value = serde_json::from_str(&std::fs::read_to_string(crate::places::at(dir, "conversion_stats.json")).context("reading conversion_stats.json")?)?;
+        Ok(stats["clip_frames"].as_object().cloned().unwrap_or_default())
+    };
+    // (each animation's part of its label, from its first frame to the one after its last)
+    let part = |r: &Value| (r["from"].as_u64().unwrap_or(0), r["to"].as_u64().unwrap_or(u64::MAX));
+    let now = |name: &str| renames.get(name).cloned().unwrap_or_else(|| name.to_string());
+    let mut mine: BTreeMap<String, (String, (u64, u64))> = ranges(project_dir)?.iter().filter_map(|(n, r)| Some((now(n), (now(r["clip"].as_str()?), part(r))))).collect();
+    // (one of its own is a label of its own)
+    for n in new { mine.entry(n.to_string()).or_insert_with(|| (n.to_string(), (0, u64::MAX))); }
+    let theirs = ranges(made)?;
+    let entities: Vec<_> = crate::trail_view::entities_read(&made.join("library")).into_iter().filter_map(|(k, _, read)| Some((k, read.ok()?.0))).collect();
+    // (whether one of its animations has a box of the kinds an entry names)
+    let boxed = |anim: &str, kinds: &[String]| crate::trail_view::move_data(&entities, anim).is_some_and(|(d, _, _)| kinds.iter().any(|k| d["raw"][k].is_array()));
+    let step = (crate::native_project::fps_of(project_dir) as u64 / 30).max(1);
+    let (mut lines, mut not) = (Vec::new(), Vec::new());
+    for e in &entries {
+        let mut fields = crate::trail_view::fields(e);
+        let of = |key: &str| fields.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+        let Some(name) = of("move").map(|v| v.trim_matches(['"', '\'']).to_string()) else { not.push(format!("{e}: a trail with no move, not in the Fraymakers project")); continue };
+        let frames: Option<(u64, u64)> = of("frames").and_then(|v| serde_json::from_str(&v).ok());
+        if frames.is_none() && of("frames").is_some_and(|v| v != "null") { not.push(format!("{name}: its trail's frames did not read, so it is on the whole move in the Fraymakers project")); }
+        fields.retain(|(k, _)| k != "move" && k != "frames");
+        let kinds: Vec<String> = fields.iter().filter(|(k, _)| k == "frontBox" || k == "backBox").map(|(_, v)| as3_value(v).trim_matches('"').to_string()).collect();
+        let (mut on_boxes, mut bare) = (Vec::new(), Vec::new());
+        if let Some((label, (from, to))) = mine.get(&name) {
+            // (the label's frames it is on)
+            let (a, b) = frames.map_or((*from, *to), |(first, last)| (from + first.max(1).div_ceil(step) - 1, (*to).min(from + last.div_ceil(step))));
+            for (anim, r) in theirs.iter().filter(|(_, r)| r["clip"] == label.as_str()) {
+                let (f, t) = part(r);
+                let (first, last) = (a.max(f), b.min(t));
+                if first >= last { continue }
+                // (two frames of Fraymakers' to each of SSF2's, counted from 1)
+                let on = if first == f && last == t { String::new() } else { format!(", frames: [{}, {}]", (first - f) * 2 + 1, (last - f) * 2) };
+                if boxed(anim, &kinds) { &mut on_boxes } else { &mut bare }.push(format!("{{ move: {}{}{on} }}", json_str(anim), fields.iter().map(|(k, v)| format!(", {k}: {v}")).collect::<String>()));
+            }
+        }
+        // (a converted fighter holds items by a custom box a of its own)
+        if kinds.iter().any(|k| k == "CUSTOMA") { not.push(format!("{name}: its trail is drawn from custom box A, which a converted fighter holds items by. another box is better in Fraymakers")); }
+        // (a part of the move with no box for it draws nothing, unless none has)
+        let of = if on_boxes.is_empty() { bare } else { on_boxes };
+        if of.is_empty() { not.push(format!("{name}: its trail is not in the Fraymakers project, which has no animation of it")); }
+        for l in of { if !lines.contains(&l) { lines.push(l); } }
+    }
+    if lines.is_empty() { return Ok(not) }
+    trail_into_library(made)?;
+    let looks = crate::trail_view::list_after(&code, "exports.trailLooks").unwrap_or_default();
+    let defaults = crate::trail_view::object_after(&code, "exports.trailDefaults");
+    let (at, _) = crate::trail_view::trail_scripts(&made.join("library")).2.ok_or_else(|| anyhow!("the converted fighter has no list of trails"))?;
+    let text = std::fs::read_to_string(&at)?;
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let list = |name: &str, of: &[String]| format!("self.exports.{name} = [{nl}\t\t{}{nl}\t];", of.join(&format!(",{nl}\t\t")));
+    let mut put = String::new();
+    if let Some(d) = &defaults { put.push_str(&format!("self.exports.trailDefaults = {d};{nl}\t")); }
+    if !looks.is_empty() { put.push_str(&format!("{}{nl}\t", list("trailLooks", &looks))); }
+    put.push_str(&list("trails", &lines));
+    let empty = format!("self.exports.trails = [{nl}\t];");
+    if !text.contains(&empty) { bail!("the converted fighter's list of trails is not where it was put") }
+    crate::platform::write_atomic(&at, text.replacen(&empty, &put, 1).as_bytes())?;
+    let written = entries.iter().chain(&looks).chain(&defaults).cloned().collect::<Vec<_>>().join("\n");
+    crate::trail_textures::carry(project_dir, made, &crate::trail_textures::asked(&written)).map_err(|e| anyhow!(e))?;
+    Ok(not)
 }
 
 /// the trail's pictures: `TrailData.pieces`' body, adding each animation of the pieces entity, and

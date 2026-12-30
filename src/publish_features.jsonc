@@ -29,7 +29,17 @@
     "publishForms": false,
     // a costume stated as colour settings (hue, saturation...) laid over the whole art. a palette
     // here is a list of colours and what each becomes, so a conversion works that out
-    "costumeSettings": false
+    "costumeSettings": false,
+    // animations put in any entity, or taken from one into another. a package takes a new one only
+    // where it has a clip for the entity
+    "animationsAnywhere": true,
+    // a point on an animation or a stage (where a grab holds, where a fighter enters), set in the editor
+    "points": true,
+    // a floor, a camera box or a death box put into a stage. a package has the pieces its stage came with
+    "stagePieces": true,
+    // what the manifest says of the package beside its names: its id, and each content's id, type and the scripts,
+    // colours and ai it goes by. a package's own code states its content
+    "manifestLinks": true
   },
   "ssf2": {
     "nestedClips": true,
@@ -40,6 +50,12 @@
     "trailKit": false,
     "trailInPackage": true,
     "publishForms": true,
-    "costumeSettings": true
+    "costumeSettings": true,
+    "animationsAnywhere": false,
+    // a grab's hold point is its own grab hold box, and any other point a custom box its code can read. on a stage: a
+    // start or a respawn for a player it has none for, or a named clip its code reads the place of
+    "points": true,
+    "stagePieces": false,
+    "manifestLinks": false
   }
 }

@@ -353,7 +353,17 @@ pub struct SpawnPoint {
     pub y: f64,
     /// `true` if the beacon faces left (SSF2 scaleX < 0).
     pub face_left: bool,
+    /// the placements it sits under, outermost first
+    pub sites: Vec<Site>,
 }
+
+/// A point the package places under a name, for the stage's code to read: its kind in the stage
+/// view's words, and where it is (FM px, degrees).
+#[derive(Clone, Debug)]
+pub struct StagePoint { pub name: String, pub kind: String, pub x: f64, pub y: f64, pub rotation: f64, pub sites: Vec<Site> }
+
+/// the kinds of point a stage view has
+const POINT_KINDS: [&str; 6] = ["ENTRANCE_POINT", "GRAB_HOLD_POINT", "LEDGE_HOLD_POINT", "PIVOT_POINT", "RESPAWN_POINT", "SHADOW_LIGHT_POINT"];
 
 /// The parsed SSF2 stage geometry, in FM stage coordinates.
 ///
@@ -389,6 +399,8 @@ pub struct StageModel {
     /// The file this was read from, so what is emitted can go back for anything the model does not
     /// carry in full (its sounds, which are audio data rather than geometry).
     pub source: std::path::PathBuf,
+    /// The points placed under names of their own.
+    pub points: Vec<StagePoint>,
     /// Regions the stage's own code asks for by name (`getCollisionBoundary("safezone")`), in FM
     /// coords. The placement IS the region, so the stage can be given the same answer it asked for.
     pub named_boxes: std::collections::BTreeMap<String, Rect>,
@@ -794,6 +806,8 @@ struct Instance {
     place: crate::fm_placement::WorldPlacement,
     /// The placements this leaf sits under, outermost first, its own last.
     sites: Vec<Site>,
+    /// how far round it is placed, in radians (the geometry walk's)
+    turn: f64,
     /// This leaf's OWN placement depth inside its owning clip. Sibling shapes in one clip share
     /// `inst_path` (they belong to the same clip), so this is what tells them apart -- the static
     /// backdrop plate from the clock hands animating over it.
@@ -1109,6 +1123,12 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
         out
     };
     walk(&swf.tags, root_mat(&swf.tags, &sym_names), &sym_names, &shape_bounds, &sprites, &planes, &clip_roles, 0, None, None, false, false, None, None, &mut instances, &mut anchors, false, None, None, None, &hidden_clips, usize::MAX, &blocks, 0, &[]);
+    // (a clip that says it is a point is one, whatever it is called)
+    let point_of = |i: &Instance| i.sites.iter().find_map(|s| {
+        let class = sym_names.get(&s.id)?;
+        clip_roles.get(class.rsplit('.').next().unwrap_or(class))?.point.clone().filter(|k| POINT_KINDS.contains(&k.as_str()))
+    });
+    let (marks, instances): (Vec<Instance>, Vec<Instance>) = instances.into_iter().partition(|i| point_of(i).is_some());
     if std::env::var("PEPTIDE_STAGE_DEBUG").is_ok() {
         eprintln!("[hidden-clips] {hidden_clips:?}");
     }
@@ -1897,16 +1917,18 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
         }
     }
 
-    // --- spawns: pN_Start -> entrances, pN_Spawn -> respawns (by symbol-class name).
+    // --- spawns: pN_start -> entrances, pN_spawn -> respawns.
     let mut entrances: Vec<SpawnPoint> = Vec::new();
     let mut respawns: Vec<SpawnPoint> = Vec::new();
     for inst in &instances {
-        let sn = inst.sym_name.to_ascii_lowercase();
-        if let Some(idx) = player_index(&sn, "_start_") {
-            entrances.push(SpawnPoint { index: idx, x: (inst.cx - ox) * scale, y: (inst.cy - oy) * scale, face_left: inst.x_sign < 0.0 });
-        } else if let Some(idx) = player_index(&sn, "_spawn_") {
-            respawns.push(SpawnPoint { index: idx, x: (inst.cx - ox) * scale, y: (inst.cy - oy) * scale, face_left: inst.x_sign < 0.0 });
-        }
+        // (what its clip says it is; the symbol's name where it says nothing)
+        let sn = inst.kind.as_ref().map_or_else(|| inst.sym_name.to_ascii_lowercase(), |k| format!("_{}_", k.to_ascii_lowercase()));
+        let (list, index) = match (player_index(&sn, "_start_"), player_index(&sn, "_spawn_")) {
+            (Some(i), _) => (&mut entrances, i),
+            (_, Some(i)) => (&mut respawns, i),
+            _ => continue,
+        };
+        list.push(SpawnPoint { index, x: (inst.cx - ox) * scale, y: (inst.cy - oy) * scale, face_left: inst.x_sign < 0.0, sites: inst.sites.clone() });
     }
     entrances.sort_by_key(|s| s.index);
     respawns.sort_by_key(|s| s.index);
@@ -2337,6 +2359,7 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
                     match shared {
                         Some(f) => { log::info!("the stage's code makes a clip '{name}' by linkage, drawn out of a shared package"); f }
                         None => {
+                            crate::shared_packages::note_stage_missing(&name);
                             log::warn!("the stage's code makes a clip '{name}' by linkage and no package carries one by that name");
                             continue;
                         }
@@ -2401,8 +2424,9 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
         let first = drawn(0);
         (1..frames.len()).any(|g| drawn(g) != first)
     });
-    let placed: Vec<Placed> = instances.iter().map(|i| Placed { aabb: to_fm(&i.aabb), at: ((i.cx - ox) * scale, (i.cy - oy) * scale), sites: i.sites.clone() }).collect();
-    let mut model = StageModel { library_bitmaps: BTreeMap::new(), source: path.to_path_buf(), origin: (ox, oy), placed, terrain_off, terrain_labels, terrain_frames, terrain_art_moves, deferred, id, display_name, series, ssf2_music, fm_music, platforms, death_box, camera_box, entrances, respawns, ledges, hazards, sink_columns, art, warnings, scale, weathers, hazard_gate, stage_script, symbol_names: sym_names.values().cloned().collect(), hidden_clips, named_boxes, named_regs, named_turns, named_parents, named_twice, clip_regs, clip_boxes, clip_twice, clip_bounds, sprite_bounds,
+    let points = marks.iter().filter_map(|i| Some(StagePoint { name: i.sym_name.clone(), kind: point_of(i)?, x: (i.cx - ox) * scale, y: (i.cy - oy) * scale, rotation: ((i.turn.to_degrees() * 100.0).round() / 100.0).rem_euclid(360.0), sites: i.sites.clone() })).collect();
+    let placed: Vec<Placed> = instances.iter().chain(&marks).map(|i| Placed { aabb: to_fm(&i.aabb), at: ((i.cx - ox) * scale, (i.cy - oy) * scale), sites: i.sites.clone() }).collect();
+    let mut model = StageModel { library_bitmaps: BTreeMap::new(), source: path.to_path_buf(), origin: (ox, oy), placed, points, terrain_off, terrain_labels, terrain_frames, terrain_art_moves, deferred, id, display_name, series, ssf2_music, fm_music, platforms, death_box, camera_box, entrances, respawns, ledges, hazards, sink_columns, art, warnings, scale, weathers, hazard_gate, stage_script, symbol_names: sym_names.values().cloned().collect(), hidden_clips, named_boxes, named_regs, named_turns, named_parents, named_twice, clip_regs, clip_boxes, clip_twice, clip_bounds, sprite_bounds,
         cam_backgrounds: cam_backgrounds.iter().map(|b| b.linkage_id.clone()).collect(), clip_frame_scripts };
     // the library pictures its own code names (`new rttf_lavabub()`): each one as a picture
     if let Some(script) = model.stage_script.clone() {
@@ -2866,7 +2890,7 @@ fn lib_clip_frames(cid: u16, planes: &PlaneMap, sym_names: &BTreeMap<u16, String
     fn gcd(a: usize, b: usize) -> usize { if b == 0 { a } else { gcd(b, a % b) } }
     let nested: Vec<usize> = clip.iter().flat_map(|f| f.iter())
         .filter_map(|c| sprite_frames.get(&c.0).map(|fr| fr.len())).filter(|n| *n > 1).collect();
-    let together = nested.iter().fold(clip.len().max(1), |acc, n| acc / gcd(acc, *n) * n);
+    let together = nested.iter().fold(clip.len().max(1), |acc, n| (acc / gcd(acc, *n)).saturating_mul(*n));
     let span = if together <= 720 { together } else { nested.iter().copied().max().unwrap_or(1).max(clip.len()) };
     let per_frame: Vec<Vec<Instance>> = (0..span).map(|g| {
         let mut out = Vec::new();
@@ -3215,7 +3239,7 @@ fn walk_frame(children: &[PlacedChild], walk: &Walk, at: At, out: &mut Vec<Insta
                 shape_id: *id, inst_name: name.clone(), sym_name: carried_sym.unwrap_or("").to_string(),
                 plane: my_plane.map(str::to_string),
                 aabb: Rect { x: xmn, y: ymn, w: xmx - xmn, h: ymx - ymn },
-                cx: world.tx, cy: world.ty, x_sign: world.x_sign(), flip: world.flips(),
+                cx: world.tx, cy: world.ty, x_sign: world.x_sign(), flip: world.flips(), turn: 0.0, // (read off `place` here)
                 inst_anchor,
                 inst_path,
                 place: world.placement(),
@@ -4516,6 +4540,7 @@ fn render_art_layers(
                 let Some(cid) = sym_names.iter()
                     .find(|(id, n)| clip_name_is(n, &want) && sprites.contains_key(id))
                     .map(|(id, _)| *id) else {
+                        crate::shared_packages::note_stage_missing(&bg.linkage_id);
                         log::warn!("stage declares the camera background '{}' and no clip by that \
                                     name is in the package", bg.linkage_id);
                         continue
@@ -4545,7 +4570,7 @@ fn render_art_layers(
                         .filter_map(|c| sprite_frames.get(&c.0).map(|fr| fr.len()))
                         .filter(|n| *n > 1).collect();
                     let longest = nested.iter().copied().max().unwrap_or(1).max(clip.len());
-                    let together = nested.iter().fold(clip.len().max(1), |acc, n| acc / gcd(acc, *n) * n);
+                    let together = nested.iter().fold(clip.len().max(1), |acc, n| (acc / gcd(acc, *n)).saturating_mul(*n));
                     let span = if together <= 720 { together } else { longest };
                     let sampled_clip: Vec<(Vec<Instance>, Option<StageArt>)> = (0..span)
                         .map(|g| {
@@ -6015,7 +6040,7 @@ fn ssf_decompress(raw: &[u8], path: &Path) -> Result<Vec<u8>> {
 /// The package's code, a block at a time, with every read of a class in one form. A compiler names
 /// a class in one step or in two (found, then read off what was found), and the two mean the same;
 /// everything a stage's code is read by from here on knows the one-step form.
-fn stage_blocks(swf_data: &[u8]) -> Vec<crate::abc_parser::AbcFile> {
+pub(crate) fn stage_blocks(swf_data: &[u8]) -> Vec<crate::abc_parser::AbcFile> {
     let mut blocks: Vec<crate::abc_parser::AbcFile> = crate::swf_parser::parse(swf_data)
         .map(|sw| sw.abc_blocks.iter().filter_map(|b| crate::abc_parser::parse(b).ok()).collect()).unwrap_or_default();
     let local = |n: &str| n.rsplit('.').next().unwrap_or(n).to_string();
@@ -6389,7 +6414,7 @@ fn walk<'a>(
                 plane: my_plane.map(str::to_string),
                 aabb: Rect { x: xmn, y: ymn, w: xmx - xmn, h: ymx - ymn },
                 cx: world.tx, cy: world.ty,
-                x_sign: world.x_sign(), flip: world.flips(),
+                x_sign: world.x_sign(), flip: world.flips(), turn: world.b.atan2(world.a),
                 inst_anchor: (0.0, 0.0), inst_path: 0, place: Default::default(), leaf_depth: 0, blend: None, inst_clip: None, chain_len: 1, alpha: 1.0, // geometry walk feeds collision/hazards, not art grouping
                 tint: crate::swf_timeline::Tint::ID, // geometry walk: collision, never drawn
                 named_path: Vec::new(), clock: None,

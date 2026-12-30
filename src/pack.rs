@@ -196,56 +196,64 @@ fn read_json(p: &Path) -> Result<Value> {
 }
 
 /// the `.meta` beside a library file
-fn meta_of(p: &Path) -> Result<Value> {
+fn meta_of(p: &Path) -> Result<Value> { read_json(&meta_path(p)) }
+fn has_meta(p: &Path) -> bool { meta_path(p).is_file() }
+fn meta_path(p: &Path) -> PathBuf {
     let mut m = p.as_os_str().to_owned();
     m.push(".meta");
-    read_json(Path::new(&m))
+    PathBuf::from(m)
 }
 
-fn walk(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
+fn ext_of(p: &Path) -> String { p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default() }
+
+/// every file under `dir` whose name ends in one of `exts` (in any case), a folder's own in name order; hidden files and folders are not the library's
+fn walk(dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    let mut entries: Vec<PathBuf> = rd.flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')).map(|e| e.path()).collect();
     entries.sort();
     for p in entries {
-        if p.is_dir() { walk(&p, ext, out); }
-        else if p.extension().and_then(|e| e.to_str()) == Some(ext) { out.push(p); }
+        if p.is_dir() { walk(&p, exts, out); }
+        else if exts.contains(&ext_of(&p).as_str()) { out.push(p); }
     }
 }
 
-/// the library off disk: every file the package takes, in path order, and the bytes of the
-/// pictures an entity draws
+/// the library off disk: every file the package takes, whichever folder it is in, in path order, and the
+/// bytes of the pictures an entity draws. a script or a sound with no `.meta` has no id to be found by, so
+/// it stays out (the project check says so)
 pub fn read_library(lib: &Path) -> Result<Library> {
     let mut entity_files = Vec::new();
-    walk(&lib.join("entities"), "entity", &mut entity_files);
+    walk(lib, &["entity"], &mut entity_files);
     let entities: Vec<Value> = entity_files.par_iter().map(|p| read_json(p)).collect::<Result<_>>()?;
     let drawn: BTreeSet<&str> = entities.iter()
         .flat_map(|e| e["symbols"].as_array().into_iter().flatten())
         .filter(|s| s["type"] == "IMAGE").filter_map(|s| s["imageAsset"].as_str()).collect();
 
     let mut sprite_files = Vec::new();
-    walk(&lib.join("sprites"), "png", &mut sprite_files);
+    walk(lib, &["png", "jpg", "jpeg"], &mut sprite_files);
     let images = sprite_files.par_iter().filter_map(|p| {
         let guid = meta_of(p).ok()?.get("guid").and_then(Value::as_str)?.to_string();
         drawn.contains(guid.as_str()).then(|| Ok((guid, std::fs::read(p).with_context(|| format!("reading {}", p.display()))?)))
     }).collect::<Result<_>>()?;
 
     let mut hx = Vec::new();
-    walk(&lib.join("scripts"), "hx", &mut hx);
+    walk(lib, &["hx"], &mut hx);
+    hx.retain(|p| has_meta(p));
     let scripts = hx.par_iter().map(|p| Ok(Script { meta: meta_of(p)?, text: std::fs::read_to_string(p)? }))
         .collect::<Result<_>>()?;
 
     let manifest = lib.join("manifest.json");
     let mut pal_files = Vec::new();
-    walk(lib, "palettes", &mut pal_files);
+    walk(lib, &["palettes"], &mut pal_files);
     let palettes = pal_files.iter().map(|p| Ok((read_json(p)?, meta_of(p).unwrap_or_else(|_| json!({})))))
         .collect::<Result<_>>()?;
 
     let mut audio_files = Vec::new();
-    for ext in ["wav", "ogg", "mp3"] { walk(&lib.join("audio"), ext, &mut audio_files); }
+    walk(lib, &["wav", "ogg", "mp3"], &mut audio_files);
+    audio_files.retain(|p| has_meta(p));
     audio_files.sort();
     let audio = audio_files.par_iter().map(|p| Ok(Audio {
         meta: meta_of(p)?,
-        format: p.extension().and_then(|e| e.to_str()).unwrap_or("wav").to_string(),
+        format: ext_of(p),
         bytes: std::fs::read(p)?,
     })).collect::<Result<_>>()?;
 
@@ -385,6 +393,44 @@ mod tests {
         let x = |h: &Value| h["entities"][0]["animations"][0]["layers"][0]["keyframes"][0]["symbol"]["data"][0].as_f64().unwrap();
         assert_eq!((script(&first), x(&first), first_px), ("// first".to_string(), 3.0, [0, 0, 255, 255]));
         assert_eq!((script(&second), x(&second), second_px), ("// edited".to_string(), 30.0, [255, 0, 0, 255]));
+    }
+
+    /// a file is packed from whichever folder of the library it is in and however its extension is written; a hidden
+    /// folder is not the library's, nor is a script or a sound with no `.meta`. one laid out as usual packs in the order it did
+    #[test]
+    fn files_are_packed_from_any_folder_of_the_library() {
+        let dir = std::env::temp_dir().join(format!("peptide-anywhere-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lib = dir.join("library");
+        write(&lib.join("manifest.json"), r#"{"resourceId":"test","content":[]}"#);
+        write(&lib.join("manifest.json.meta"), r#"{"guid":"m","id":"manifest"}"#);
+        for (at, id) in [("scripts/b.hx", "b"), ("scripts/Sub/a.hx", "a"), ("extra/Foo.hx", "foo"), (".old/gone.hx", "gone"),
+            ("audio/b.ogg", "sb"), ("audio/a.wav", "sa"), ("extra/HIT.WAV", "hit")] {
+            write(&lib.join(at), id);
+            write(&lib.join(format!("{at}.meta")), &format!(r#"{{"guid":"{id}","id":"{id}","export":true}}"#));
+        }
+        write(&lib.join("extra/loose.hx"), "");
+        write(&lib.join("extra/fx.entity"), &entity(3.0));
+        let shown = |file: &str| {
+            let at = lib.join(file);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            image::RgbImage::from_pixel(8, 8, image::Rgb([0, 0, 255])).save(&at).unwrap();
+            write(&lib.join(format!("{file}.meta")), r#"{"guid":"img"}"#);
+            let read = read_library(&lib).unwrap();
+            let built = fra_pack::build(&read).unwrap();
+            assert!(built.warnings.is_empty(), "{file}: {:?}", built.warnings);
+            std::fs::write(dir.join("test.fra"), &built.bytes).unwrap();
+            let px = read_package(&dir.join("test.fra")).1;
+            std::fs::remove_file(&at).unwrap();
+            assert!(px[0] < 16 && px[1] < 16 && px[2] > 239, "{file} is drawn as {px:?}");
+            read
+        };
+        let read = shown("art/a.jpg");
+        shown("sprites/Slash.PNG");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(read.scripts.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["foo", "a", "b"]);
+        assert_eq!(read.audio.iter().map(|a| (a.meta["id"].as_str().unwrap(), a.format.as_str())).collect::<Vec<_>>(), [("sa", "wav"), ("sb", "ogg"), ("hit", "wav")]);
+        assert_eq!(read.entities.len(), 1);
     }
 
     /// a project moved, or made on another machine, still lists the publish folders it had there: pack writes

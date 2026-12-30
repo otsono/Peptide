@@ -414,7 +414,9 @@ the home screen's corner. playing the project:
 
   SSF2 takes box numbers in place and needs the game started again for the rest, its scripts included. nothing starts over by itself, a save
   included: a change that waits for it says Restart to Update on the game, with the button (`liveOwed`, `liveAgain`), and goes when the
-  change is undone. a script that cannot be read, or a stats script that does not run, is not taken, and says so.
+  change is undone. files changed on disk while Live plays (a library command, a restore, Reload) go in the same way (`liveStale`).
+  an edit the package has no place for, and what the packer warns of, is a line each in the console as Live starts and then only as
+  it is new (`tell_left`, `onTrailLeft`), and the game says Partly Updated while an edit is missing. a script that cannot be read, or a stats script that does not run, is not taken, and says so.
   a function already running is given its new body, so listeners and timers go on and call the new code (`tvSame`, `tvGive`). a new match
   begun for an edit (`LiveGame::renew`) takes about a second, as the game has the package read by then: the clip goes on, or played by hand the
   two are stood where they were. a start compares the same marks, made as the package is
@@ -432,7 +434,7 @@ the home screen's corner. playing the project:
   to it (`InUse`); keys and pads reach it while Peptide's window is in front.
   Live plays the game the project is native to (the project's notes), and only that one. a project
   native to SSF2 is built into its package and played in SSF2 on the game's own final destination with its
-  art hidden and Live's grid drawn in its place (`trail_stage::grid_ssf2`), so both games look the same, with the
+  art hidden and Live's grid drawn in its place (`trail_stage::grid_ssf2`), so both games look the same (a stage chosen in Testing is played as it is), with the
   loop, hand play, the second fighter and its starting damage (a kept `peptide ssf2 session`
   beside the Fraymakers one). its picture is shared the same way by a second library
   (`src/frametap/airtap.m`), with the patched copy told to draw through the graphics card. SSF2
@@ -452,7 +454,10 @@ the home screen's corner. playing the project:
   project by hand on that stage, the game's own stage of the package's file name
   (`ssf2::stage_known_as`), and tests an assist or music project as it tests a project of no fighter
   (it has no assists, and a stage picks its own music). Project Settings' Testing rows set the fighter and stage
-  instead (the project's notes' `test`); the stage applies to every project but a stage or music one.
+  instead (the project's notes' `test`): the fighter for a project of none, the stage for every project but a stage or music one,
+  each row shown only where it applies (`projTests`).
+  the loop plays the animation that was open as Live started, named beside its button. one of an entity other than the fighter's
+  is not looped, and the console says so (`of_another`).
   each window keeps its own Live games, tested packages and frames: the first in `~/.peptide`, one
   open beside it in `~/.peptide/instances/<n>` (`trail_engine::instance_root`). converting a project
   kept in SSF2 code carries both over under their converted ids, leaving out any whose conversion
@@ -524,11 +529,13 @@ the home screen's corner. playing the project:
   the project as a project of its own (`convert_project`). renaming one of its animations renames
   that label in the package (`clip_write::rename_labels`, from the `labels` the import keeps in
   the project's notes), and its frame code follows it. what a conversion looked for in other packages
-  and found nowhere (no costume table; a sound, projectile or clip borrowed by name) comes back as
+  and found nowhere (no costume table; a sound, projectile, effect or clip borrowed by name) comes back as
   `ConversionSummary::missing`, and the app names it and asks for the files (only names it when the
   linked game was searched too, `missing.searched_game`); the ones picked go in
   as `ConvertOptions::packages`, searched first, and a project native to SSF2 keeps them in
-  the project's notes' `packages` for its conversions to Fraymakers. `peptide convert` makes one native to Fraymakers, its code
+  the project's notes' `packages` for its conversions to Fraymakers. what the project leaves out of its
+  source comes back as `ConversionSummary::left_out` (`convert::left_out`: `port_report.json`'s gaps, each once,
+  with a count), which the page lists when the conversion is done. `peptide convert` makes one native to Fraymakers, its code
   translated at once, to be edited as Fraymakers scripts. Live in a project native to SSF2 plays
   in SSF2 only; one native to Fraymakers starts in Fraymakers. there SSF2 is asked for a move by
   the name it had in the package, read from the `conversion_stats.json` beside the project
@@ -540,9 +547,14 @@ the home screen's corner. playing the project:
 - **SSF2 stage projects** -- a stage opened in the app keeping its code is imported as a package
   of no fighter is (its code, pictures, sounds and clips, kept and exported the same way), with the
   stage conversion's own view of it beside (`stage_view_into`: its entities, art and music, so it
-  opens as a stage). the tag lists those entities with their digests: export leaves them out, and
-  says which were edited, as the stage's layout is the package's code and clips. for Fraymakers it
-  is translated by the stage converter (`for_fraymakers`).
+  opens as a stage). the tag lists those entities with their digests. export writes what was edited of the
+  stage's own into its layout (`layout_write`): each boundary, floor and point is moved with the placement that
+  moves it alone, and the rest is said. the package is read again for this. the view shows four starts and four respawns; the ones the
+  package lacks stand where its first start is, and one moved apart, or a start or respawn added, becomes that
+  player's. any other added point is a hidden clip placed under the layer's name, of type `collision`, with its kind in
+  `point`: the stage's code reads it with `getCollisionBoundary("name")`, and it comes back as the point it was.
+  a project imported before the layout was kept is imported again to one side when its view is edited
+  (`imported_ensure`). for Fraymakers it is translated by the stage converter (`for_fraymakers`).
 - **SSF2 music** -- a package whose code registers a loop point or the song's details converts to a
   Fraymakers music project (`stage_emit::emit_music`): its track as Ogg Vorbis and a `music`
   content of it. kept in its code, it is a package of no fighter.
@@ -568,7 +580,7 @@ the home screen's corner. playing the project:
   groups, and the one it moves with is given the number that makes the value come out right. a
   stat new to the file goes in beside one of the same block, its object built one entry longer.
   both are read back like the rest. the project's own
-  ActionScript (`.as` files anywhere under `library/scripts`, the stats scripts and the one-line notes aside) is compiled in by `as3c::into_package`:
+  ActionScript (`.as` files anywhere under `library/scripts`, the stats scripts and the one-line notes aside; a script anywhere else is said) is compiled in by `as3c::into_package`:
   a class the package has takes the members a file states (a method in place of its own, keeping
   its signature; a constant field's value; anything new added) and keeps the rest, its constructor
   too unless the file states one. so a file holds only what it changes. a new `override` takes
@@ -579,7 +591,8 @@ the home screen's corner. playing the project:
   import wrote (the fighter's `Script.as`, the projectiles', `library/scripts/Source`) count too: the
   import keeps each as it wrote it (`source/classes`), and an edited one is cut to the members
   that read differently (`as3c::changed_members`), so an untouched class leaves the package as it
-  came. `transplant*.rs` in `crates/as3c/tests/suite/` hold this to made-up packages. this runs before the plugins, so they start from the code as edited.
+  came. where two classes' names differ only by capitals, which most disks take as one name, the later one's script and copy are
+  numbered (`name-2.as`), and its text still declares the class by its own name. `transplant*.rs` in `crates/as3c/tests/suite/` hold this to made-up packages. this runs before the plugins, so they start from the code as edited.
 - **SSF2 frame rate** -- a project native to SSF2 is one editor frame to each package frame: the
   conversion's keyframes (two to a source frame) are halved on import (`native_frames::at_package_rate`,
   a keyframe that would come to nothing taking a frame from the one before) and the tag says
@@ -631,13 +644,32 @@ the home screen's corner. playing the project:
   record is turned to the copy, so the rest of the export writes to it as to any clip. the copy is linked
   to a copy of its clip's class under a new name, compiled in before the frame code (to the class itself
   where only the look differs and the class did not read). what both animations put on one frame alike
-  goes there once (`once`).
-- **SSF2 new animations** -- an animation of the fighter's that is none of its imported labels is put in
-  its package (`native_label::add`). another label whose clip's class read, its constructor calling
-  no method of the class but the frames it lists, is the model: the new clip is
-  placed as that one is (`clip_write::add_label`: one frame more at the end of the timeline), its class
-  has that clip's fields and constructor with the new frame scripts (`native_frames::new_class`), and the
-  frame's own code is what every label frame runs, with the new name in it (`native_frames::label_code`).
+  goes there once (`once`). a clip changed on some of its animations alone changes for the rest, and each of
+  those is said.
+- **SSF2 points** -- a package has no points, so each is a box (`box_map::name_of`): a grab's hold point the
+  `touchBox` it is imported from, any other a small `customBox` with the point in its middle.
+- **SSF2 labels** -- the import keeps each animation's labels and any code that is not its clip's
+  own (`native_marks::keep`, in `source/marks.json`). publishing compares them (`native_marks::into`): a label
+  moved, renamed, added or taken off is changed on the clip frame the animation shows
+  (`clip_write::put_labels`), and code with no place in the package is said.
+- **SSF2 projects from an older Peptide** -- where the import's labels, points or clip frames were not kept,
+  the project's own package is imported again to one side, once, before it is published
+  (`native_project::imported_ensure`). what that import has is taken for the baseline
+  (`native_marks::keep_late`, `box_map::points_from`), so an edit made before then is still an edit. where it can't be
+  imported again, the label and point edits are said not to be in the package.
+- **SSF2 trails to Fraymakers** -- Convert to Fraymakers puts the trail kit in the project it makes, with the list, the
+  defaults, the styles and the textures (`plugins::trails_converted`). a move is matched by the label and clip
+  frames each side's `conversion_stats.json` has for it, so a move the conversion parts goes on each part that has a box of the
+  trail's kind, and `frames` are counted at the Fraymakers rate.
+- **SSF2 new animations** -- an animation that is none of its entity's imported labels is put in the package, on the
+  clip the entity was made from (`source/timelines.json`: a fighter's, a projectile's or an effect's; `native_label::add`). on a
+  projectile or an effect it is a run of frames of its own under a new label (`clip_write::add_range`), its code in the
+  clip's class, jumps by frame number counted from its own first frame. on a fighter it is a clip of its own. another label whose clip's class read is the model: the new clip is
+  placed as most are (`clip_write::add_label`: one frame more at the end of the timeline), its class
+  is after the clip whose fields and methods its frame scripts use (`native_frames::class_for`), the model's where they use none:
+  its fields, its constructor and the methods those and the scripts call, with the new frame scripts
+  (`native_frames::new_class`; a bare constructor where that can't be copied), and the
+  frame's own code is what most label frames run, with the new name in it (`native_frames::label_code`).
   the clip starts empty, and the layers go on it as any new layer goes on a clip (`box_map::Fresh`),
   boxes under the names the package gives their kind.
 - **SSF2 clip lengths** -- before the boxes, pictures and frame code are compared, each clip is made
@@ -929,7 +961,7 @@ the home screen's corner. playing the project:
   declares (projectiles, custom game objects, then any other type), then sprites, sounds and
   palettes, each with its own folders under the folder its files share, then scripts no content
   names. the format finds a file by its guid (a picture) or id (a sound, a script), never by its
-  folder, so folders are free; the right-click menu switches to the plain disk tree. a file
+  folder, so folders are free (`pack::read_library` takes every kind from anywhere in the library but hidden folders); the right-click menu switches to the plain disk tree. a file
   brought into the library as a whole goes to its kind's usual folder (`kind_folder`), and gets an
   id no other file has (`unique_id`: `sheik_jump` beside `jump`).
   a GIF or an Aseprite file (`.aseprite`, `.ase`) comes in as its frames, PNGs in a folder named after
@@ -1026,7 +1058,7 @@ the home screen's corner. playing the project:
   nothing in the script makes and the api lacks ("Unknown variable"), and a `playAnimation` of
   an animation the entity does not have. and what the game DID report is listed under the
   check's findings: `trail_engine::script_errors` reads the patch's lines out of the session
-  logs (`~/.peptide/session`, and the editor's own Live view), and one that names the open
+  logs (`~/.peptide/session`, and the editor's own Live view in either game), and one that names the open
   script's content is marked on its line. they stay listed until the game runs again. the api is not
   carried: `src/fray_api.rs` fetches it each time the editor opens from
   github.com/shifterbit/fraymakers-api-docs (the official type definitions and class pages at
@@ -1120,7 +1152,8 @@ the home screen's corner. playing the project:
   every item is something a button already does; text being typed keeps the system's menu.
   Save writes every change made here in one go (`trail_view::save`: entity fields, entries
   changed or added, scripts edited), and Export saves and then builds the character's
-  package into its publish folders. testing never writes there: Live packs
+  package into its publish folders. what it left out or warns of is a line each in the console, which comes up for it
+  (`exportWarnings`, `warnSaid`). testing never writes there: Live packs
   the project into `~/.peptide/test-packages` and the game they start reads it from there
   (`PEPTIDE_TEST_PACKAGES`), so what was exported stays as it was. an SSF2 Live plays the package
   from its own session folder the same way.
@@ -1137,7 +1170,16 @@ the home screen's corner. playing the project:
   made like the one its menu was opened on: where that one belongs to content, the new one
   gets a manifest entry of the same type and a script for each that content names, its
   object stats copied with the new entity as their sprite and the rest empty
-  (`content_like`). on the timeline a click picks one frame and a double click the
+  (`content_like`).
+  animations go between entities by Cut, Copy and Paste in the list (the selected ones together,
+  `animCopy`, `animPaste`) or by Copy to Entity…, which also makes a new entity for them (`animSend`).
+  both are `library_op`'s `animations`: each animation has layers, keyframes and symbols of its own in the
+  other entity, a name taken there gets `_copy`, and its entries in the hitbox and animation stats
+  scripts go into the other's scripts. an entry with nowhere to go stays and is said. a copy names what it
+  copies, so a paste has it as it is by then. the scripts and trails that name an animation are left alone.
+  a new entity made this way is art alone (`VFX`). an SSF2 package takes a new animation only where
+  it has a clip for the entity, so there it is copies into those only (`takesAnimations`).
+  on the timeline a click picks one frame and a double click the
   whole keyframe with the frames it holds, cmd adds a keyframe to the
   picked and shift takes the run from the last one picked. they copy and paste in at the
   playhead (cmd/ctrl + C, V; with shift the paste takes the place of as many frames), change
@@ -1149,21 +1191,27 @@ the home screen's corner. playing the project:
   frame, or the whole keyframes (`edKeysClear`), every frame after staying where it is. either edge of what is picked drags: inward, a blank keyframe fills the
   frames it leaves, so nothing after it moves; outward, it takes the place of what is there
   (`edEdgeDrag`, `edEdgeMove`). Project settings (File menu) shows in Properties the
-  project file's frame rate and publish folders and the manifest's package id and content,
-  each with the scripts it names, changed in those files' text (`edProjectProps`).
+  project file's pixel snap and publish folders and the manifest's package id and content,
+  each with the scripts it names, changed in those files' text (`edProjectProps`). in an SSF2 project the
+  content has its name and description alone (`manifestLinks`).
   an animation's shape changes too: a new layer of any kind the format has (the + by the
   transport, or a layer's menu), a layer deleted, a keyframe started at the playhead or
   deleted, a box or point put on a keyframe or taken off. the page changes its own copy at
   once and Save sends the animation's whole shape; `trail_view::sync_shape` puts in what is
-  new (each new layer and keyframe written as one of its type already in the file is),
+  new (each new layer and keyframe written as one of its type already in the file is, with its own
+  tween, and a point with the fields its kind has; the point kinds offered are the format table's),
   takes out what is gone, rewrites the lists that name them, and refuses to write an entity
   that names something that is not there.
   the library's own files change from the tree's menu: a new script or folder, a rename, files
   brought in from anywhere, a delete (`trail_view::library_op`). a new or imported file gets a
-  `.meta` written as a file of its kind already there has it, with a guid of its own; a rename
+  `.meta` written as a file of its kind already there has it, with a guid of its own, and a sound or a
+  script always gets an id and `"export": true` (without either it is not in the package); what an import can't take
+  (a folder, a kind of file a project doesn't use) is named; a rename
   takes the `.meta` along (everything names a file by its guid or id, so nothing else changes);
-  a file put in the library by hand gets the same `.meta` from the project check's Add .meta;
-  a delete says how many places use the file and moves it to `.peptide-trash` beside the
+  a file put in the library by hand gets the same `.meta` from the project check's Add .meta, and Fix .meta
+  sets right one with no id or export off;
+  a delete says how many places use the file, or the files in a folder (`file_references`: guids, manifest ids, and the
+  ids code asks for with `getContent` or `playSound`), and moves it to `.peptide-trash` beside the
   project.
   pictures: one is picked and dragged on the stage like a box (where no box is over it), and
   a picture opened from the library goes onto the picture layer at the playhead with "Use
@@ -1217,7 +1265,9 @@ the home screen's corner. playing the project:
   always show the saved files.
   `peptide trail-view <project.fraytools> [out.json]` prints the same data as JSON.
   the entities read are kept by date and size (`entities_read`), so opening, the check and a redraw parse a file once.
-  Validate Project lists what `project_check` finds, and a project opens or saves with that list
+  Validate Project lists what `project_check` finds, with the ids scripts ask the library for that it lacks, and the first
+  syntax error of every hscript file and frame script (`scripts_json` sends them, `hxErrorIn` reads them); an export says only
+  what `project_check::check` finds. a project opens or saves with that list
   shown when the game would not load it. Publish stops on those errors.
 
 the webview glue lives in `src/gui/` (see [`docs/PEPTIDE_DESIGN.md`](docs/PEPTIDE_DESIGN.md)
@@ -1989,7 +2039,8 @@ negation, matching SWF's `atan2(b, a)`).
 tables, ~15 costumes); `build_from_sprites` / `kmeans` / `rotate_hue` is the fallback (k-means
 from idle-sprite pixels + hue-rotated team variants; an import keeps the art's own most used
 colours and the one costume instead, since the game swaps exact colours and made-up costumes
-are not the package's). `build_output` writes `costumes.palettes`,
+are not the package's). a conversion that finds a table without the fighter in it warns that the
+costumes were made from its art. `build_output` writes `costumes.palettes`,
 its `.meta`, and the preview PNG. the conversion's last step
 (`write_previews`) first gives colours the game would take for one another keys of their own in the
 table and the art (`keys_apart`: an `RG_MAP` palette is looked up by red and green alone, and a
@@ -2189,7 +2240,9 @@ is used by `entity_gen` (character hitboxes), `haxe_gen`
 
 `flags` gives a true-or-false stat an engine field and value. a stat in `no_counterpart` goes into the
 box's metadata, which code reads back; a write of one, or of a stat no table names, is a gap in
-`port_report.json`. `shieldDamage` is worked out (`mappings.rs`, `shield_share`): the source's amount
+`port_report.json`, and so is one declared with a value (not `false`, 0 or -1), unless `unsaid` lists it:
+those lose nothing a player would miss. attacks (`runtime/attack_stats.jsonc`, whose `elsewhere` names what other
+code reads) and projectiles (`projectile_tables.jsonc`) are told the same way. `shieldDamage` is worked out (`mappings.rs`, `shield_share`): the source's amount
 over the box's damage is `shieldDamageMultiplier`. so is `bury` (`Bury::fields`): the source's one
 count of frames is the engine's bury type, base and scaling.
 

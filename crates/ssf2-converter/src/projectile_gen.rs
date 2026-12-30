@@ -922,6 +922,7 @@ fn generate_own_projectiles(
             proj_json = serde_json::to_string_pretty(&proj_val).unwrap_or(proj_json);
         }
         haxe_gen::note_entity_written(&ctx.entities_dir.join(&filename));
+        if crate::image_extractor::borrowed_package(&proj.name).is_none() { crate::kept::note(&ctx.entities_dir.join(&filename), proj.sprite_id, false); }
         fs::write(ctx.entities_dir.join(&filename), proj_json)?;
         log::info!("Generated projectile entity: {} ({} frames)", filename, proj.inner_frame_count);
 

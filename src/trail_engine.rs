@@ -45,10 +45,11 @@ pub fn session_dir() -> PathBuf {
 /// publish folders, so testing leaves what was exported as it was
 pub fn test_packages() -> PathBuf { instance_root().join("test-packages") }
 
-/// a project packed to test with, into `test_packages`
-fn pack_for_test(project: &Path) -> Result<crate::pack::Parts, String> {
-    crate::pack::pack_parts(&["--project".to_string(), project.display().to_string(), "--test-root".to_string(), test_packages().display().to_string()])
-        .map(|(_, parts)| parts).map_err(|e| format!("packing {}: {e}", project.display()))
+/// a project packed to test with, into `test_packages`: what the packer warns of, and what it is made of
+fn pack_for_test(project: &Path) -> Result<(Vec<String>, crate::pack::Parts), String> { pack_into(project, &test_packages()) }
+fn pack_into(project: &Path, root: &Path) -> Result<(Vec<String>, crate::pack::Parts), String> {
+    crate::pack::pack_parts(&["--project".to_string(), project.display().to_string(), "--test-root".to_string(), root.display().to_string()])
+        .map_err(|e| format!("packing {}: {e}", project.display()))
 }
 
 /// Pack a music `.fraytools` project into `test_packages()` and, if `stage_id` is empty, generate
@@ -137,8 +138,9 @@ pub fn script_errors() -> Value {
     Value::Array(seen.into_iter().map(|(said, count, from)| { let mut e = script_error(&said); e["count"] = serde_json::json!(count); e["from"] = serde_json::json!(from); e }).collect())
 }
 
-fn error_logs() -> [(PathBuf, &'static str); 2] {
-    [(crate::platform::peptide_home_dir().join("session").join("out.log"), "your game session"), (session_dir().join("out.log"), "the editor's Live view")]
+fn error_logs() -> [(PathBuf, &'static str); 3] {
+    let live = "the editor's Live view";
+    [(crate::platform::peptide_home_dir().join("session").join("out.log"), "your game session"), (session_dir().join("out.log"), live), (ssf2_dir().join("out.log"), live)]
 }
 
 /// how far into each log the errors were put away, and when that log was made (a new one is told from its start)
@@ -255,6 +257,8 @@ impl Link {
                 // (the session says the game is gone, then how it ended, a moment after)
                 if let Some((_, how)) = line.split_once("the game ended") { return Err(format!("the game stopped{how}")); }
                 if line.contains("engine gone") { if !gone { gone = true; until = until.min(Instant::now() + Duration::from_secs(1)); } continue }
+                // (the match a session starts with did not come up)
+                if let Some((_, why)) = line.split_once("quick-boot spawn failed: ") { return Err(why.to_string()); }
                 // a script that failed while something else was waited for is still a failure
                 if let Some(why) = line.strip_prefix("<< E:ERR") { return Err(format!("the game's script stopped{why}")); }
             }
@@ -523,6 +527,10 @@ pub fn live_draft(req: Value) {
             crate::native_project::opened(&project);
             let g = live_game(crate::native_project::native_of(&dir));
             let spec = g.prepare(&project, &dir, &target, &g.dir(), &mut |_| {})?;
+            // (Live was left, or started again, meanwhile: that start tells its own)
+            if LIVE.load(SeqCst) && LIVE_RUN.load(SeqCst) == run {
+                if let Some(said) = LIVE_SAID.lock().ok().and_then(|s| s.clone()) { if let Ok(said) = said.lock() { tell_left(&home, &spec, &**said); } }
+            }
             Ok(Fresh { holding: spec.parts.map(|parts| Holding { project: home.clone(), key: spec.cache_key, parts }) })
         })();
         // (Live was started again meanwhile, on the project as it is by now)
@@ -549,6 +557,26 @@ struct LiveMatchSpec {
     cache_key: String,
     /// what the project's package was made of, for a game that says what it holds (`Holding`)
     parts: Option<crate::pack::Parts>,
+    /// the project's edits the package does not have, and what is wrong with what it does
+    left_out: Vec<String>,
+    warnings: Vec<String>,
+}
+
+/// what Live last told the page of a package, and of which project
+static LIVE_LEFT: std::sync::Mutex<Option<(PathBuf, Vec<String>)>> = std::sync::Mutex::new(None);
+
+/// what is missing from a package or wrong with it, told as Live starts and then as it changes: `{ left, warnings, missing }`,
+/// the lines not told already and how many edits it lacks in all
+fn tell_left(home: &Path, spec: &LiveMatchSpec, said: &dyn Fn(&str, &str)) {
+    let Ok(mut told) = LIVE_LEFT.lock() else { return };
+    said("left", &left_of(&mut told, home, &spec.left_out, &spec.warnings).to_string());
+}
+fn left_of(told: &mut Option<(PathBuf, Vec<String>)>, home: &Path, left_out: &[String], warnings: &[String]) -> Value {
+    let was = told.take().filter(|(of, _)| of == home).map(|(_, lines)| lines).unwrap_or_default();
+    let new = |lines: &[String]| lines.iter().filter(|l| !was.contains(l)).cloned().collect::<Vec<_>>();
+    let answer = json!({ "left": new(left_out), "warnings": new(warnings), "missing": left_out.len() });
+    *told = Some((home.to_path_buf(), left_out.iter().chain(warnings).cloned().collect()));
+    answer
 }
 
 /// what Live plays for the open project: a fighter's move, or the project's stage, assist or music
@@ -647,11 +675,27 @@ fn resolve_live_target(
                 moves.and_then(|m| m.get("stand").filter(|x| x["total"].as_u64().unwrap_or(0) > 0))
                     .or_else(|| moves.and_then(|m| m.values().find(|x| x["total"].as_u64().unwrap_or(0) > 0)))
                     .map(move_of).unwrap_or_default()
-            } else { move_of(&v["moves"][move_name]) };
+            } else if of_another(v, project_dir, &own, move_name).is_some() { Default::default() } else { move_of(&v["moves"][move_name]) };
             // (nothing read to play: the match is still there to play by hand)
             Ok(LiveTarget::Character { fighter: own, move_name: if total == 0 { String::new() } else { full }, total })
         }
     }
+}
+
+/// why the animation open is not looped: it is of an entity other than the fighter's, which has none of it or its own of
+/// that name. none where the project does not say which entity the fighter's is
+fn of_another(v: &Value, project_dir: &Path, fighter: &str, move_name: &str) -> Option<String> {
+    let m = &v["moves"][move_name];
+    let (name, id, file) = (m["name"].as_str()?, m["entityId"].as_str()?, m["entity"].as_str()?);
+    let entities = v["entities"].as_array()?;
+    let own = match crate::native_project::fighter_entity(project_dir) {
+        // (another form's animation is asked of that form, `LiveGame::cast`)
+        Some(_) if name.contains("__") => return None,
+        Some(path) => entities.iter().find(|e| e["path"].as_str() == Some(path.as_str()))?["id"].as_str()?.to_string(),
+        None => crate::trail_view::content_sprite(project_dir, fighter)?,
+    };
+    if own == id || !entities.iter().any(|e| e["id"].as_str() == Some(own.as_str())) { return None; }
+    Some(format!("Live can't loop {name}: it is an animation of {}, not of the fighter.", file.rsplit('/').next().unwrap_or(file)))
 }
 
 /// what was read of the project for a move, kept until something in its library changes: Live
@@ -864,8 +908,9 @@ trait LiveGame: Send {
     /// the match is let settle, and taught what the loop will ask of it
     fn settle(&self, link: &mut Link) -> Result<(), String>;
     fn learn(&self, _link: &mut Link) -> Result<(), String> { Ok(()) }
-    /// Live's own grid put in place of the art of a stage of the game's (a game that has no stage of ours to play on)
-    fn scene(&self, _link: &mut Link) -> Result<(), String> { Ok(()) }
+    /// Live's own grid put in place of the art of a stage of the game's (a game that has no stage of ours to play on), or on
+    /// a stage picked to test on just what the game lays over a match taken off
+    fn scene(&self, _link: &mut Link, _grid: bool) -> Result<(), String> { Ok(()) }
     /// told how big to draw, where the game can be
     fn sized(&self) {}
     /// script run in the game, for its answer
@@ -944,7 +989,7 @@ impl LiveGame for Fraymakers {
     fn prepare(&self, project: &Path, project_dir: &Path, target: &LiveTarget, dir: &Path, note: &mut dyn FnMut(&str)) -> Result<LiveMatchSpec, String> {
         crate::config::Config::load().fraymakers_needed()?;
         note("packing the project");
-        let parts = Some(pack_for_test(project)?);
+        let (warnings, parts) = pack_for_test(project)?;
         // the stage of its own a match is played on, and what plays on it: a music project's music, else nothing
         let live_stage = || -> Result<String, String> {
             let made = match target {
@@ -960,7 +1005,7 @@ impl LiveGame for Fraymakers {
             _ => (live_stage()?, String::new()),
         };
         let fighter = target.fighter();
-        Ok(LiveMatchSpec { roster: format!("{fighter},{fighter}"), stage, assist, cache_key: target.cache_key(), parts })
+        Ok(LiveMatchSpec { roster: format!("{fighter},{fighter}"), stage, assist, cache_key: target.cache_key(), parts: Some(parts), left_out: Vec::new(), warnings })
     }
     fn forget(&self, link: &mut Link, id: &str) -> Result<(), String> { forget(link, id) }
     fn take(&self, link: &mut Link, dir: &Path, new: &Fresh) -> Result<(Need, bool), String> {
@@ -1282,7 +1327,7 @@ impl LiveGame for Ssf2 {
             LiveTarget::Stage { .. } => own_stage.or_else(|| crate::ssf2::stage_known_as(&built.path)).ok_or("the game couldn't find this stage")?,
             _ => crate::ssf2::LIVE_STAGE.to_string(),
         };
-        Ok(LiveMatchSpec { roster: format!("{fighter},{fighter}"), stage, assist: String::new(), cache_key: target.cache_key(), parts: None })
+        Ok(LiveMatchSpec { roster: format!("{fighter},{fighter}"), stage, assist: String::new(), cache_key: target.cache_key(), parts: None, left_out: built.not_written(), warnings: Vec::new() })
     }
     // (its stages are its packages: a stage project plays on its own, and music in place of the
     // tracks the match's stage plays. it has no assists, so those are played by hand)
@@ -1319,7 +1364,7 @@ impl LiveGame for Ssf2 {
     fn settle(&self, link: &mut Link) -> Result<(), String> { link.ticks(45) }
     fn ask(&self, link: &mut Link, code: &str) -> Result<String, String> { link.tell(&format!("e {code}"), "<< ", 20).map(|t| t.trim().to_string()) }
     fn learn(&self, link: &mut Link) -> Result<(), String> { for code in LIVE_SCRIPT_SSF2 { self.ask(link, code)?; } Ok(()) }
-    fn scene(&self, link: &mut Link) -> Result<(), String> { self.ask(link, &crate::trail_stage::grid_ssf2()).map(|_| ()) }
+    fn scene(&self, link: &mut Link, grid: bool) -> Result<(), String> { self.ask(link, &if grid { crate::trail_stage::grid_ssf2() } else { crate::trail_stage::bare_ssf2() }).map(|_| ()) }
     // (the size it is wanted at, while nothing of it shows yet)
     fn sized(&self) {
         #[cfg(target_os = "macos")]
@@ -1420,18 +1465,26 @@ impl LiveGame for Ssf2 {
     fn rate(&self) -> f64 { 30.0 }
 }
 
+/// the stage the project sets to be tested on. a stage is played on itself, and music on Live's own
+fn tested_on(project_dir: &Path, target: &LiveTarget) -> Option<String> {
+    if matches!(target, LiveTarget::Stage { .. } | LiveTarget::Music { .. }) { return None; }
+    crate::native_project::test_setup(project_dir).1
+}
+/// the match is on the game's own plain stage, to be drawn as Live's grid: any other is played as it is
+fn on_grid(project_dir: &Path, target: &LiveTarget) -> bool { !matches!(target, LiveTarget::Stage { .. }) && tested_on(project_dir, target).is_none() }
+
 /// one of the two games up on the project, with a match configured for `target`: a game kept
 /// from before is used where it can be (given what changed in place, or told to read the project
 /// again), else one is started. `again`: a new match even when the one up is of this project as it is.
 /// `home`: the project itself, where `project` may be the copy with its unsaved edits in it (`drafted`).
-fn game_up(g: &dyn LiveGame, home: &Path, project: &Path, project_dir: &Path, target: &LiveTarget, again: bool, note: &mut dyn FnMut(&str)) -> Result<Link, String> {
+/// `said` is told what the project's package lacks.
+fn game_up(g: &dyn LiveGame, home: &Path, project: &Path, target: &LiveTarget, again: bool, note: &mut dyn FnMut(&str), said: &dyn Fn(&str, &str)) -> Result<Link, String> {
+    let project_dir = project.parent().ok_or("the project has no folder")?;
     let dir = g.dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut spec = g.prepare(project, project_dir, target, &dir, note)?;
-    // (or the one the project is tested on, where it sets one and is not a stage, or music played on Live's own)
-    if !matches!(target, LiveTarget::Stage { .. } | LiveTarget::Music { .. }) {
-        if let Some(stage) = crate::native_project::test_setup(project_dir).1 { spec.stage = stage; }
-    }
+    tell_left(home, &spec, said);
+    if let Some(stage) = tested_on(project_dir, target) { spec.stage = stage; }
     // a game kept from before that does not share its frames is ended, so the one started here does
     let tap = g.tap();
     if !tap.is_empty() && !dir.join("tapped").exists() { if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); } }
@@ -1560,6 +1613,7 @@ fn live_begin(want: u64, project: &Path, edits: &Value, move_name: &str, selecte
     let plain = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     let (target, loop_mode) = match target {
         LiveTarget::Character { fighter: home, total: 0, .. } => {
+            if let Some(why) = project_view(&project, &project_dir, move_name).ok().and_then(|v| of_another(&v, &project_dir, &home, move_name)) { said("left", &json!({ "warnings": [why] }).to_string()); }
             let (fighter, _) = g.cast(&project_dir, &home, "");
             (LiveTarget::Character { fighter, move_name: String::new(), total: 0 }, LoopMode::Hand)
         }
@@ -1594,11 +1648,13 @@ fn live_begin(want: u64, project: &Path, edits: &Value, move_name: &str, selecte
     let using = InUse::new(&dir, cancelled);
     let one = GAME.lock().unwrap_or_else(|e| e.into_inner());
     if cancelled() { return Ok(None); }
-    let mut link = game_up(g.as_ref(), &home, &project, &project_dir, &target, true, &mut emit).inspect_err(|why| live_failed(&dir, why))?;
+    let link = game_up(g.as_ref(), &home, &project, &target, true, &mut emit, &|what, m| if !cancelled() { said(what, m) }).inspect_err(|why| live_failed(&dir, why));
+    // (a start called off told the page nothing: the next one tells it all)
+    if cancelled() { if let Ok(mut told) = LIVE_LEFT.lock() { *told = None; } }
+    let mut link = link?;
     if cancelled() { return Ok(None); }
-    // (a stage being worked on is played as it is)
     g.sized();
-    if !matches!(target, LiveTarget::Stage { .. }) { g.scene(&mut link)?; }
+    if !matches!(target, LiveTarget::Stage { .. }) { g.scene(&mut link, on_grid(&project_dir, &target))?; }
     // where the two stand at the start of every turn: the second a little in front of the first
     let at = g.place_now(&mut link)?;
     g.learn(&mut link)?;
@@ -1933,6 +1989,7 @@ const ASSIST_BUTTON: u32 = 0x40;
 
 /// the loop stops (the game is left as it is, for the next start to use).
 pub fn live_stop() -> bool {
+    if let Ok(mut told) = LIVE_LEFT.lock() { *told = None; }
     LIVE_WANT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     LIVE.swap(false, std::sync::atomic::Ordering::SeqCst)
 }
@@ -2230,6 +2287,61 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// what either game reports in Live is read, and put away with the rest
+    #[test]
+    fn the_errors_told_are_those_of_every_game_live_keeps() {
+        let logs = error_logs();
+        for g in [&Fraymakers as &dyn LiveGame, &Ssf2] { assert!(logs.iter().any(|(l, from)| *l == g.dir().join("out.log") && *from == "the editor's Live view"), "{logs:?}"); }
+    }
+
+    #[test]
+    fn what_live_plays_without_is_told_once_until_it_changes() {
+        let (hero, other) = (Path::new("hero"), Path::new("other"));
+        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut told = None;
+        let mut tell = |home: &Path, left: &[&str], warnings: &[&str]| left_of(&mut told, home, &list(left), &list(warnings));
+        assert_eq!(tell(hero, &[], &[]), json!({ "left": [], "warnings": [], "missing": 0 }));
+        assert_eq!(tell(hero, &["a"], &["w"]), json!({ "left": ["a"], "warnings": ["w"], "missing": 1 }));
+        // the same list with the next edit, then one line more
+        assert_eq!(tell(hero, &["a"], &["w"]), json!({ "left": [], "warnings": [], "missing": 1 }));
+        assert_eq!(tell(hero, &["a", "b"], &["w"]), json!({ "left": ["b"], "warnings": [], "missing": 2 }));
+        // one put right is new when it comes again, and another project's are all new
+        assert_eq!(tell(hero, &["b"], &[]), json!({ "left": [], "warnings": [], "missing": 1 }));
+        assert_eq!(tell(hero, &["a", "b"], &[]), json!({ "left": ["a"], "warnings": [], "missing": 2 }));
+        assert_eq!(tell(other, &["a"], &[]), json!({ "left": ["a"], "warnings": [], "missing": 1 }));
+    }
+
+    /// a package made to test with says what the packer warns of, as an export does
+    #[test]
+    fn a_package_to_test_with_says_what_is_wrong_with_it() {
+        let dir = std::env::temp_dir().join(format!("peptide-test-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let project = dir.join("fx/fx.fraytools");
+        std::fs::create_dir_all(dir.join("fx/library/entities")).unwrap();
+        for (file, text) in [("fx.fraytools", r#"{"publishFolders":[]}"#), ("library/manifest.json", r#"{"resourceId":"fx","content":[]}"#), ("library/manifest.json.meta", r#"{"guid":"m","id":"manifest"}"#),
+            ("library/entities/e.entity", r#"{"id":"e","guid":"g","animations":[{"name":"idle","layers":["l"]}],"layers":[{"$id":"l","type":"IMAGE","name":"art","keyframes":["k"]}],
+                "keyframes":[{"$id":"k","length":1,"symbol":"s"}],"symbols":[{"$id":"s","type":"IMAGE","imageAsset":"gone","x":0,"y":0}]}"#)] {
+            std::fs::write(dir.join("fx").join(file), text).unwrap();
+        }
+        let (warnings, _) = pack_into(&project, &dir.join("out")).unwrap();
+        assert!(warnings.iter().any(|w| w.contains("gone")), "{warnings:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Live's grid goes over the plain stage it plays on by itself, never over one the project chose
+    #[test]
+    fn a_stage_chosen_to_test_on_is_played_as_it_is() {
+        let dir = std::env::temp_dir().join(format!("peptide-tested-on-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (hero, stage) = (LiveTarget::ByHand { fighter: "hero".into() }, LiveTarget::Stage { stage_id: "s".into(), fighter: "hero".into() });
+        let music = LiveTarget::Music { resource_id: "m".into(), track_id: "t".into(), fighter: "hero".into() };
+        std::fs::write(dir.join("peptide.json"), "{}").unwrap();
+        assert_eq!([&hero, &stage, &music].map(|t| (tested_on(&dir, t), on_grid(&dir, t))), [(None, true), (None, false), (None, true)]);
+        std::fs::write(dir.join("peptide.json"), r#"{"test":{"stage":"field"}}"#).unwrap();
+        assert_eq!([&hero, &stage, &music].map(|t| (tested_on(&dir, t), on_grid(&dir, t))), [(Some("field".into()), false), (None, false), (None, true)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_log_reports_each_error_and_warning_once_with_its_count() {
         let log = "<< SCRIPTERR: Null access .a\n<< SCRIPTLOG: [ Error ] Null access .a\n\
@@ -2369,6 +2481,23 @@ mod tests {
         let by_hand = LiveTarget::Character { fighter: "volt_knight".into(), move_name: String::new(), total: 0 };
         assert_eq!(resolve_live_target(&ch_p, &ch_d, "nair", "", t, Some(&view)).unwrap(), by_hand);
         assert_eq!(resolve_live_target(&ch_p, &ch_d, "", "", t, Some(&json!({ "run": { "fighter": "volt_knight" }, "moves": {} }))).unwrap(), by_hand);
+
+        // an animation of another entity is not asked of the fighter, which can have one of the same name; its own is, whatever
+        // id its entity has, and so is one of a project that does not say which entity the fighter's is
+        let of = |own: &str| json!({
+            "run": {}, "entities": [{ "id": own }, { "id": "spark" }],
+            "moves": { "idle": { "name": "idle", "total": 9, "entity": "Hero", "entityId": own }, "fx/Spark::idle": { "name": "idle", "total": 4, "entity": "fx/Spark", "entityId": "spark" } }
+        });
+        let looped = |total: usize| LiveTarget::Character { fighter: "volt_knight".into(), move_name: "idle".into(), total };
+        assert_eq!(resolve_live_target(&ch_p, &ch_d, "idle", "", t, Some(&of("volt_knight"))).unwrap(), looped(9));
+        assert_eq!(resolve_live_target(&ch_p, &ch_d, "fx/Spark::idle", "", t, Some(&of("volt_knight"))).unwrap(), by_hand);
+        assert!(of_another(&of("volt_knight"), &ch_d, "volt_knight", "fx/Spark::idle").is_some_and(|w| w.contains("idle") && w.contains("Spark")));
+        assert_eq!(resolve_live_target(&ch_p, &ch_d, "fx/Spark::idle", "", t, Some(&of("unknown"))).unwrap(), looped(4));
+        std::fs::write(ch_d.join("library/manifest.json"), r#"{"resourceId":"volt","content":[{"id":"volt_knight","type":"character","objectStatsId":"stats"}]}"#).unwrap();
+        std::fs::write(ch_d.join("library/Stats.hx"), "{\n\tspriteContent: self.getResource().getContent(\"body\")\n}").unwrap();
+        std::fs::write(ch_d.join("library/Stats.hx.meta"), r#"{"id":"stats"}"#).unwrap();
+        assert_eq!(resolve_live_target(&ch_p, &ch_d, "idle", "", t, Some(&of("body"))).unwrap(), looped(9));
+        assert_eq!(resolve_live_target(&ch_p, &ch_d, "fx/Spark::idle", "", t, Some(&of("body"))).unwrap(), by_hand);
 
         // a project of no fighter is played by hand, by the one it is tested with
         let (fx_p, fx_d) = mk("fx", r#"{"resourceId":"fx","content":[]}"#);

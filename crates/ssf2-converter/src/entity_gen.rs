@@ -48,7 +48,8 @@ fn box_type_to_fm(bt: BoxType) -> &'static str {
         BoxType::CounterBox => "COUNTER_BOX",
         BoxType::InertBox   => "NONE",
         BoxType::CustomBox  => "CUSTOM_BOX_B",
-        BoxType::HatBox     => "CUSTOM_BOX_A",
+        BoxType::HatBox | BoxType::CustomBoxA => "CUSTOM_BOX_A",
+        BoxType::CustomBoxC => "CUSTOM_BOX_C",
         BoxType::LedgeBox    => "LEDGE_GRAB_BOX",
         // GrabHoldBox uses a POINT layer, not COLLISION_BOX — handled separately.
         BoxType::GrabHoldBox  => "GRAB_HOLD_POINT",
@@ -100,6 +101,7 @@ fn ssf2_box_name_to_fm(inst_name: &str) -> String {
             format!("ledgegrabbox{}", index),
         p if p.starts_with("touchbox") =>
             format!("grabholdpoint{}", index),
+        "customboxa" | "customboxc" => format!("{prefix_lower}{index}"),
         p if p.starts_with("custombox") =>
             format!("customboxb{}", index),
         p if p.starts_with("hatbox") =>
@@ -178,7 +180,7 @@ fn box_color(bt: BoxType) -> &'static str {
         BoxType::AbsorbBox  => "0x42ecff",
         BoxType::CounterBox => "0x42ecff",
         BoxType::InertBox   => "0x888888",
-        BoxType::CustomBox  => "0xd1d1d1",
+        BoxType::CustomBox | BoxType::CustomBoxA | BoxType::CustomBoxC => "0xd1d1d1",
         BoxType::HatBox     => "0xd1d1ff",
         BoxType::LedgeBox    => "0xbababa",
         BoxType::GrabHoldBox => "0x9999ff",  // light blue
@@ -824,7 +826,7 @@ pub fn generate_entity(
                 }
                 active_frames.sort_by_key(|(f, _)| *f);
                 // (where each frame of it shows and was read from, so an edit to it can go back there)
-                if !is_point_type(box_type) && crate::box_map::recording() {
+                if crate::box_map::recording() {
                     let at: Vec<Option<(u16, crate::box_map::Affine, u16)>> = (0..frame_count).map(|f| {
                         let (bd, key) = if own_boxes && f < base_len { (sprite_boxes.get(anim_name.as_str()), f as u16) } else { (sprite_boxes.get(source_anim.as_str()), src_frame(f)) };
                         bd.and_then(|bd| bd.clip.map(|(clip, clip_at)| (clip, clip_at, bd.sprite_frame_offset + key)))
@@ -2115,8 +2117,6 @@ fn cut_windows(keyframes: &mut Vec<Value>, layers: &mut Vec<Value>, char_id: &st
 
 /// a clip's collision boxes as layers, one per box it names, over `total_frames` source frames
 /// (`key` seeds their ids)
-fn is_point_type(t: BoxType) -> bool { t == BoxType::GrabHoldBox }
-
 /// a box layer for `box_map`: on each of its frames, the clip frame it shows and the placement of
 /// its box there. not recorded when its frames show more than one clip, or a box from another.
 fn record_layer<'b>(layer: &str, name: &str, occurrence: usize, shift: [f64; 2], at: &[Option<(u16, crate::box_map::Affine, u16)>],
@@ -2302,7 +2302,7 @@ fn push_box_layers(keyframes: &mut Vec<Value>, layers: &mut Vec<Value>, symbols:
         if box_kf_ids.is_empty() { continue; }
 
         let layer_id = uuid(char_id, &format!("proj_{}_box_layer_{}{}", key, inst_name, occ_key));
-        if !is_point && crate::box_map::recording() {
+        if crate::box_map::recording() {
             let at: Vec<Option<(u16, crate::box_map::Affine, u16)>> = (0..total_frames)
                 .map(|f| boxes.clip.map(|(clip, clip_at)| (clip, clip_at, boxes.sprite_frame_offset + f as u16))).collect();
             let placed: BTreeMap<usize, &crate::sprite_parser::FrameBox> = active_frames.iter().map(|(f, b)| (*f, *b)).collect();

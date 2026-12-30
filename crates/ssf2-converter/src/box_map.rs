@@ -129,7 +129,7 @@ pub fn affine_of(m: &swf::Matrix) -> Affine {
 
 pub fn affine_of_xform(x: &crate::sprite_parser::XframeTransform) -> Affine { [x.a, x.b, x.c, x.d, x.tx, x.ty] }
 
-fn matrix_of(m: &Affine) -> swf::Matrix {
+pub(crate) fn matrix_of(m: &Affine) -> swf::Matrix {
     swf::Matrix {
         a: swf::Fixed16::from_f64(m[0]),
         b: swf::Fixed16::from_f64(m[1]),
@@ -181,6 +181,15 @@ pub(crate) fn symbol_on<'a>(kfs: &[&'a Value], syms: &HashMap<&str, &'a Value>, 
     })
 }
 
+/// the layers some animation has: one left in the file by an animation it was taken off shows nothing
+pub(crate) fn layers_on<'a>(json: &Value, mut all: HashMap<&'a str, &'a Value>) -> HashMap<&'a str, &'a Value> {
+    let anims = json["animations"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if anims.is_empty() { return all }
+    let on: BTreeSet<&str> = anims.iter().flat_map(|a| a["layers"].as_array().into_iter().flatten()).filter_map(Value::as_str).collect();
+    all.retain(|id, _| on.contains(id));
+    all
+}
+
 /// how many frames the animation a kept layer was imported on runs now. none once the animation is taken out
 pub(crate) fn runs_now(entity: &Value, layers: &HashMap<&str, &Value>, kfs: &HashMap<&str, &Value>, layer: &str, anims: &[String], beside: impl Iterator<Item = String>) -> Option<usize> {
     if anims.is_empty() { return Some(usize::MAX) }
@@ -223,25 +232,62 @@ pub fn entities_moved<'a>(kept: impl Iterator<Item = (&'a str, &'a str)>, entiti
 /// an entity with its layers and keyframes found by id
 struct Ent<'a> { json: &'a Value, layers: HashMap<&'a str, &'a Value>, kfs: HashMap<&'a str, &'a Value>, syms: HashMap<&'a str, &'a Value> }
 
+/// the box a point is in the package: a small one, held where the game reads it (a held foe's by the middle of
+/// its bottom edge, any other by its middle)
+const POINT: f64 = 4.0;
+pub const HOLD: &str = "GRAB_HOLD_POINT";
+fn point_box(x: f64, y: f64, turn: f64, kind: &str) -> BoxValues {
+    // (a held foe is not turned with it)
+    let (down, turn) = if kind == HOLD { (POINT, 0.0) } else { (POINT / 2.0, turn) };
+    let (s, c) = turn.to_radians().sin_cos();
+    [x - (POINT / 2.0 * c - down * s), y - (POINT / 2.0 * s + down * c), POINT, POINT, turn, POINT / 2.0, down]
+}
+
+/// what a package calls a box of a kind, where it has none to go by. a point the game has no box for is a custom
+/// box, which the package's code can read
+fn name_of(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        HOLD => "touchBox",
+        "HIT_BOX" => "attackBox",
+        "HURT_BOX" => "hitBox",
+        "GRAB_BOX" => "grabBox",
+        "REFLECT_BOX" => "reverseBox",
+        "ABSORB_BOX" => "absorbBox",
+        "COUNTER_BOX" => "counterBox",
+        "LEDGE_GRAB_BOX" => "hand",
+        "CUSTOM_BOX_A" => "customBoxA",
+        "CUSTOM_BOX_C" => "customBoxC",
+        _ if kind == "CUSTOM_BOX_B" || kind.ends_with("_POINT") => "customBox",
+        _ => return None,
+    })
+}
+
 impl<'a> Ent<'a> {
     fn of(json: &'a Value) -> Ent<'a> {
         let by_id = |key: &str| -> HashMap<&'a str, &'a Value> { json[key].as_array().into_iter().flatten().filter_map(|x| Some((x["$id"].as_str()?, x))).collect() };
-        Ent { json, layers: by_id("layers"), kfs: by_id("keyframes"), syms: by_id("symbols") }
+        Ent { json, layers: layers_on(json, by_id("layers")), kfs: by_id("keyframes"), syms: by_id("symbols") }
     }
 
-    /// the box a layer shows on each engine frame, as long as the layer runs (a tween's frames where it puts them)
+    /// the box a layer (or the point one is for) shows on each engine frame, as long as the layer runs (a tween's frames where it puts them)
     fn timeline(&self, layer: &str) -> Vec<Option<BoxValues>> {
         let mut out = Vec::new();
         let Some(l) = self.layers.get(layer) else { return out };
         let num = |s: &Value, k: &str| s[k].as_f64().unwrap_or(0.0);
         let kfs: Vec<&Value> = l["keyframes"].as_array().into_iter().flatten().filter_map(|k| self.kfs.get(k.as_str()?).copied()).collect();
+        let (point, kind) = (l["type"] == "POINT", self.kind_of(layer));
         for (i, k) in kfs.iter().enumerate() {
             for j in 0..k["length"].as_u64().unwrap_or(1) {
-                out.push(symbol_on(&kfs, &self.syms, i, j, "COLLISION_BOX")
-                    .map(|s| [num(&s, "x"), num(&s, "y"), num(&s, "scaleX"), num(&s, "scaleY"), num(&s, "rotation"), num(&s, "pivotX"), num(&s, "pivotY")]));
+                out.push(symbol_on(&kfs, &self.syms, i, j, if point { "POINT" } else { "COLLISION_BOX" })
+                    .map(|s| if point { point_box(num(&s, "x"), num(&s, "y"), num(&s, "rotation"), &kind) } else { [num(&s, "x"), num(&s, "y"), num(&s, "scaleX"), num(&s, "scaleY"), num(&s, "rotation"), num(&s, "pivotX"), num(&s, "pivotY")] }));
             }
         }
         out
+    }
+
+    /// whether anything on a layer is turned
+    fn turned(&self, layer: &str) -> bool {
+        self.layers.get(layer).is_some_and(|l| l["keyframes"].as_array().into_iter().flatten()
+            .filter_map(|k| self.syms.get(self.kfs.get(k.as_str()?)?["symbol"].as_str()?)).any(|s| s["rotation"].as_f64().unwrap_or(0.0) != 0.0))
     }
 
     /// the animations a layer is on
@@ -252,7 +298,7 @@ impl<'a> Ent<'a> {
     }
 
     fn kind_of(&self, layer: &str) -> String {
-        self.layers.get(layer).and_then(|l| l["pluginMetadata"]["com.fraymakers.FraymakersMetadata"]["collisionBoxType"].as_str()).unwrap_or("").to_string()
+        self.layers.get(layer).and_then(|l| { let m = &l["pluginMetadata"]["com.fraymakers.FraymakersMetadata"]; m["collisionBoxType"].as_str().or(m["pointType"].as_str()).or((l["type"] == "POINT").then_some("OTHER_POINT")) }).unwrap_or("").to_string()
     }
 }
 
@@ -269,7 +315,7 @@ pub fn keep(reads: &[LayerRead], flipped: &BTreeSet<String>, entities: &[(String
             let Some(r) = by_layer.get(id) else {
                 // a box layer the package has no box for (one the conversion added): kept as it
                 // was, so only an edit to it is said
-                if e.layers[id]["type"] == "COLLISION_BOX" && line.iter().any(Option::is_some) {
+                if (e.layers[id]["type"] == "COLLISION_BOX" || e.layers[id]["type"] == "POINT") && line.iter().any(Option::is_some) {
                     out.push(Kept { entity: path.clone(), kind: e.kind_of(id), anims: e.anims_of(id), flip: false, step: 1,
                         read: LayerRead { layer: id.to_string(), ..Default::default() }, was: line });
                 }
@@ -283,6 +329,43 @@ pub fn keep(reads: &[LayerRead], flipped: &BTreeSet<String>, entities: &[(String
     }
     out.sort_by(|a, b| (&a.entity, &a.read.layer).cmp(&(&b.entity, &b.read.layer)));
     out
+}
+
+/// what `kept` says of the points of `now`, the project's entities by the path each was imported at, where it was kept
+/// before points were: from `fresh`, the same package imported again, with `rate` of the project's frames to one of its. a
+/// point goes by the clip frames a box beside it is on, as the project's animation can be laid out another way than a fresh one
+pub fn points_from(kept: &mut Vec<Kept>, fresh: &[Kept], now: &[(String, &Value)], rate: u64) {
+    let had: BTreeSet<(String, String)> = kept.iter().map(|k| (k.entity.clone(), k.read.layer.clone())).collect();
+    for (path, json) in now {
+        let e = Ent::of(json);
+        for f in fresh.iter().filter(|f| f.entity == *path && f.kind.ends_with("_POINT") && !had.contains(&(path.clone(), f.read.layer.clone()))) {
+            // (one of the conversion's own that the project has none of: an older import did not make it)
+            if f.read.frames.is_empty() && !e.layers.contains_key(f.read.layer.as_str()) { continue }
+            let mut k = f.clone();
+            let beside = kept.iter().find(|o| o.entity == *path && o.read.clip == f.read.clip && !o.read.frames.is_empty() && o.anims.iter().any(|a| k.anims.contains(a)));
+            if f.read.frames.is_empty() {
+                k.was = f.was.iter().flat_map(|w| std::iter::repeat_n(*w, rate as usize)).collect();
+            } else if let Some(o) = beside {
+                let at = |frame: u16| f.read.frames.iter().position(|r| r.frame == frame);
+                k.was = o.read.frames.iter().map(|r| at(r.frame).and_then(|i| f.was[i])).collect();
+                k.read.frames = o.read.frames.iter().map(|r| FrameRead { frame: r.frame, placed: at(r.frame).and_then(|i| f.read.frames[i].placed) }).collect();
+                k.step = o.step;
+            } else { k.step = f.step * rate; }
+            kept.push(k);
+        }
+    }
+    kept.sort_by(|a, b| (&a.entity, &a.read.layer).cmp(&(&b.entity, &b.read.layer)));
+}
+
+/// a point the import is not known to have made or not: kept as it is, so nothing is written of it
+pub fn points_left(kept: &mut Vec<Kept>, now: &[(String, Value)]) {
+    for (path, json) in now {
+        let e = Ent::of(json);
+        for (id, _) in e.layers.iter().filter(|(_, l)| l["type"] == "POINT") {
+            if kept.iter().any(|k| k.entity == *path && k.read.layer == *id) { continue }
+            kept.push(Kept { entity: path.clone(), kind: e.kind_of(id), anims: e.anims_of(id), flip: false, step: 1, read: LayerRead { layer: id.to_string(), ..Default::default() }, was: e.timeline(id) });
+        }
+    }
 }
 
 /// a change to one placement on one clip frame
@@ -312,10 +395,16 @@ pub enum Change {
     Point { clip: u16, depth: u16, from: u16, to: u16, frame: Option<u16> },
 }
 
-/// an animation the import did not make, on a clip made for it (`clip_write::add_label`): the clip's
-/// frames, the editor's to each, and the editor's space to the clip's
+/// where an animation is in the package, read off its pictures: on its frames, the clip, that clip's frame and
+/// the editor's space to the clip's
+/// (with the picture layers it is read off)
+pub struct Spot { pub entity: String, pub anim: String, pub layers: Vec<String>, pub step: usize, pub at: BTreeMap<usize, (u16, u16, Affine)> }
+
+/// an animation the import did not make, on a clip made for it (`clip_write::add_label`) or on frames put
+/// after a clip's own (`clip_write::add_range`): the clip, the frame it starts on there, how many it has, the
+/// editor's to each, and the editor's space to the clip's
 #[derive(Debug, Clone)]
-pub struct Fresh { pub entity: String, pub anim: String, pub clip: u16, pub frames: usize, pub step: usize, pub space: Affine }
+pub struct Fresh { pub entity: String, pub anim: String, pub clip: u16, pub from: u16, pub frames: usize, pub step: usize, pub space: Affine }
 
 impl Change {
     /// the same but for what rounding leaves between two editor spaces, and the layer a new placement is for
@@ -388,8 +477,8 @@ fn shape_frame(k: &Kept, to_ed: &Affine) -> Option<Affine> {
 
 /// each box of the project that differs from how it was imported, frame by frame, as the changes
 /// to the placements it goes back to. of two that go back to one placement on one frame and differ, the
-/// first is written and the second said.
-pub fn plan(kept: &[Kept], entities: &[(String, Value)], fresh: &[Fresh]) -> Result<Plan> {
+/// first is written and the second said. `spots` are where the animations with no box of the package are.
+pub fn plan(kept: &[Kept], entities: &[(String, Value)], fresh: &[Fresh], spots: &[Spot]) -> Result<Plan> {
     let mut plan = Plan::default();
     let mut at: BTreeMap<(u16, u16, u16), (Change, String)> = BTreeMap::new();
     let mut put = |key: (u16, u16, u16), want: Option<Affine>, by: &str, plan: &mut Plan| {
@@ -404,8 +493,12 @@ pub fn plan(kept: &[Kept], entities: &[(String, Value)], fresh: &[Fresh]) -> Res
     };
     let ents: HashMap<&str, Ent> = entities.iter().map(|(p, j)| (p.as_str(), Ent::of(j))).collect();
     let mut shorter: BTreeMap<String, usize> = BTreeMap::new();
+    // (points of the conversion's own, edited: put in as new ones are)
+    let mut remade: BTreeSet<(&str, &str)> = BTreeSet::new();
     for k in kept {
         let Some(e) = ents.get(k.entity.as_str()) else { continue };
+        // (on no animation as it was imported, nor now)
+        if k.anims.is_empty() && !e.layers.contains_key(k.read.layer.as_str()) { continue }
         let label = format!("{} {}", k.entity, k.anims.first().map(String::as_str).unwrap_or(&k.read.layer));
         let line = e.timeline(&k.read.layer);
         let beside = kept.iter().filter(|o| o.entity == k.entity && o.anims.iter().any(|a| k.anims.contains(a))).map(|o| o.read.layer.clone());
@@ -415,10 +508,13 @@ pub fn plan(kept: &[Kept], entities: &[(String, Value)], fresh: &[Fresh]) -> Res
             if !k.read.frames.is_empty() && !plan.not_written.contains(&said) { plan.not_written.push(said); }
             continue
         };
+        if k.kind == HOLD && e.turned(&k.read.layer) { plan.not_written.push(format!("{label}: its rotation is not written, which a grab hold point has none of in SSF2")); }
         if k.read.frames.is_empty() {
             // (held longer, or cut with its animation, it is as it was)
             let end = k.was.len().min(runs / k.step.max(1) as usize);
-            if line.len() < end || line.iter().enumerate().any(|(i, b)| k.was.get(i).or(k.was.last()) != Some(b)) { plan.not_written.push(format!("{label}: a box layer the package has no box for")); }
+            if line.len() < end || line.iter().enumerate().any(|(i, b)| k.was.get(i).or(k.was.last()) != Some(b)) {
+                if k.kind.ends_with("_POINT") { remade.insert((&k.entity, &k.read.layer)); } else { plan.not_written.push(format!("{label}: a box layer the package has no box for")); }
+            }
             continue
         }
         let to_ed = to_editor(&k.read.clip_at, k.read.shift, k.flip);
@@ -462,59 +558,85 @@ pub fn plan(kept: &[Kept], entities: &[(String, Value)], fresh: &[Fresh]) -> Res
     for (label, runs) in shorter { plan.not_written.push(format!("{label}: now {runs} frame(s), but the package's clip is longer, with its boxes past them as they were")); }
     // layers the import did not make: placed as a new instance named the way the package names
     // that kind, on the clip the animation shows
-    let known: BTreeSet<(&str, &str)> = kept.iter().map(|k| (k.entity.as_str(), k.read.layer.as_str())).collect();
+    let known: BTreeSet<(&str, &str)> = kept.iter().map(|k| (k.entity.as_str(), k.read.layer.as_str())).filter(|k| !remade.contains(k)).collect();
     let mut named: BTreeSet<(u16, String)> = BTreeSet::new();
+    // (each layer put in: what it is, the clip and frame of each box, and where, and the animations it is on)
+    type PutIn = (String, Vec<(u16, u16, Affine)>, Vec<String>);
+    let mut put_in: Vec<PutIn> = Vec::new();
+    // (a layer is found by where it is now, as its animation can have another name)
+    let mut now_on: HashMap<(&str, &str), Vec<&str>> = HashMap::new();
+    for k in kept {
+        let Some(e) = ents.get(k.entity.as_str()) else { continue };
+        let beside = kept.iter().filter(|o| o.entity == k.entity && o.anims.iter().any(|a| k.anims.contains(a))).map(|o| o.read.layer.clone());
+        now_on.insert((&k.entity, &k.read.layer), anims_now(e.json, &k.read.layer, &k.anims, beside).into_iter().filter_map(|a| a["name"].as_str()).collect());
+    }
+    let shares = |k: &Kept, anims: &[String]| now_on.get(&(k.entity.as_str(), k.read.layer.as_str())).is_some_and(|on| on.iter().any(|a| anims.iter().any(|b| a == b)));
     for (path, e) in &ents {
         // (in the order its animations stack them, which is the order boxes of one kind are named in)
         let mut on: Vec<&str> = e.json["animations"].as_array().into_iter().flatten().flat_map(|a| a["layers"].as_array().into_iter().flatten()).filter_map(Value::as_str).collect();
         on.extend(e.layers.keys().filter(|id| !on.contains(id)).copied().collect::<BTreeSet<_>>());
         let mut seen = BTreeSet::new();
         for (id, l) in on.into_iter().filter(|id| seen.insert(*id)).filter_map(|id| Some((id, e.layers.get(id)?))) {
-            if l["type"] != "COLLISION_BOX" || known.contains(&(*path, id)) { continue }
+            if (l["type"] != "COLLISION_BOX" && l["type"] != "POINT") || known.contains(&(*path, id)) { continue }
             let line = e.timeline(id);
             if line.iter().all(Option::is_none) { continue }
             let kind = e.kind_of(id);
             let anims = e.anims_of(id);
             let label = format!("{path} {} {}", anims.first().map(String::as_str).unwrap_or(""), l["name"].as_str().unwrap_or(id));
-            // the clip made for it, or the animation's, from a layer the import made on it
-            let own = fresh.iter().find(|f| f.entity == *path && anims.contains(&f.anim));
-            let host = kept.iter().find(|k| k.entity == *path && !k.read.frames.is_empty() && k.anims.iter().any(|a| anims.contains(a)));
-            if own.is_none() && host.is_none() {
-                plan.not_written.push(format!("{label}: a box layer on an animation with no box of the package"));
-                continue
+            // (a copy of one the conversion makes by itself, which it makes again where the box it makes it from was copied too)
+            let copied = |k: &Kept| e.layers.keys().any(|o| *o != k.read.layer && e.kind_of(o) == k.kind && e.anims_of(o).iter().any(|a| anims.contains(a))
+                && e.timeline(o).iter().step_by(k.step.max(1) as usize).eq(k.was.iter()));
+            if kept.iter().any(|k| k.entity == *path && k.read.frames.is_empty() && k.kind == kind && k.was == line && !shares(k, &anims)
+                && kept.iter().any(|b| b.entity == *path && b.kind == "NONE" && !b.read.frames.is_empty() && b.anims.iter().any(|a| k.anims.contains(a)) && copied(b))) { continue }
+            if kind == HOLD && !remade.contains(&(*path, id)) && e.turned(id) {
+                plan.not_written.push(format!("{label}: put in with no rotation, which a grab hold point has none of in SSF2"));
             }
-            let clip = own.map(|f| f.clip).or(host.map(|h| h.read.clip));
-            // the kind's name and shape, from a box of that kind the package has (on this clip first)
-            let Some(like) = kept.iter().filter(|k| k.kind == kind && k.read.frames.iter().any(|f| f.placed.is_some()))
-                .min_by_key(|k| (Some(k.read.clip) != clip, k.entity != *path)) else {
-                plan.not_written.push(format!("{label}: the package has no box of this kind to name and shape a new one after"));
+            // where its frames are: the clip made for it, or the animation's, from a box of the import's on it, or else a picture
+            let (step, at): (usize, BTreeMap<usize, (u16, u16, Affine)>) = if let Some(f) = fresh.iter().find(|f| f.entity == *path && anims.contains(&f.anim)) {
+                (f.step, (0..f.frames).map(|i| (i * f.step, (f.clip, f.from + i as u16, f.space))).collect())
+            } else if let Some(k) = kept.iter().find(|k| k.entity == *path && !k.read.frames.is_empty() && shares(k, &anims)) {
+                let Some(space) = clip_space(k) else { continue };
+                (k.step as usize, k.read.frames.iter().enumerate().map(|(i, f)| (i * k.step as usize, (k.read.clip, f.frame, space))).collect())
+            } else {
+                spots.iter().find(|s| s.entity == *path && s.layers.iter().any(|l| e.anims_of(l).iter().any(|a| anims.contains(a)))).or(spots.iter().find(|s| s.entity == *path && anims.contains(&s.anim) && !s.layers.iter().any(|l| !e.anims_of(l).is_empty()))).map(|s| (s.step, s.at.clone())).unwrap_or_default()
+            };
+            let Some(clip) = at.values().next().map(|a| a.0) else {
+                plan.not_written.push(format!("{label}: a box layer on an animation with no clip of the package"));
                 continue
             };
-            let like_ed = to_editor(&like.read.clip_at, like.read.shift, like.flip);
-            let Some((shape, unit_back)) = like.read.frames.iter().find_map(|f| f.placed.map(|p| p.shape)).zip(shape_frame(like, &like_ed).and_then(|u| inverse(&u))) else { continue };
-            let (clip, step, back, frames, name) = match (own, host) {
-                // (a clip of its own takes the names the package gives this kind, the most used first)
-                (Some(f), _) => {
-                    let mut uses: BTreeMap<&str, usize> = BTreeMap::new();
-                    for k in kept.iter().filter(|k| k.entity == *path && k.kind == kind && k.read.frames.iter().any(|f| f.placed.is_some())) { *uses.entry(&k.read.name).or_default() += 1; }
-                    let mut names: Vec<(&str, usize)> = uses.into_iter().collect();
-                    names.sort_by_key(|n| std::cmp::Reverse(n.1));
-                    let taken = |n: &str| named.contains(&(f.clip, n.to_string()));
-                    let name = names.iter().map(|n| n.0).find(|n| !taken(n)).map(String::from).unwrap_or_else(|| fresh_name(&like.read.name, named.iter().filter(|n| n.0 == f.clip).map(|n| n.1.as_str())));
-                    named.insert((f.clip, name.clone()));
-                    (f.clip, f.step, Some(f.space), (0..f.frames as u16).collect::<Vec<_>>(), name)
-                }
-                (None, Some(host)) => (host.read.clip, host.step as usize, inverse(&to_editor(&host.read.clip_at, host.read.shift, host.flip)), host.read.frames.iter().map(|f| f.frame).collect(),
-                    fresh_name(&like.read.name, kept.iter().filter(|k| k.read.clip == host.read.clip).map(|k| k.read.name.as_str()))),
-                (None, None) => continue,
+            // its shape, from a box of that kind the package has (on this clip first), or else of any
+            let base = name_of(&kind);
+            let alike = |k: &Kept| k.kind == kind && (!kind.starts_with("CUSTOM_BOX") || base.is_some_and(|b| k.read.name.starts_with(b)));
+            let shaped = |k: &Kept| k.read.frames.iter().find_map(|f| f.placed.map(|p| p.shape)).zip(shape_frame(k, &to_editor(&k.read.clip_at, k.read.shift, k.flip)).and_then(|u| inverse(&u)));
+            let mut likes: Vec<&Kept> = kept.iter().filter(|k| alike(k) || base.is_some()).collect();
+            likes.sort_by_key(|k| (!alike(k), k.kind == HOLD, k.read.clip != clip, k.entity != *path));
+            let Some((like, (shape, unit_back))) = likes.into_iter().find_map(|k| Some((k, shaped(k)?))) else {
+                plan.not_written.push(format!("{label}: the package has no box to shape a new one after"));
+                continue
             };
-            let Some(back) = back else { continue };
+            // (the same boxes on another animation that shows the clip are on it already)
+            let set: Vec<(u16, u16, Affine)> = at.iter().filter_map(|(i, (clip, frame, back))| Some((*clip, *frame, then(back, &frame_of(&line.get(*i).copied().flatten()?))))).collect();
+            if let Some((_, _, on)) = put_in.iter_mut().find(|(k, s, on)| *k == kind && !on.iter().any(|a| anims.contains(a)) && s.len() == set.len() && s.iter().zip(&set).all(|(a, b)| (a.0, a.1) == (b.0, b.1) && a.2.iter().zip(&b.2).all(|(x, y)| (x - y).abs() < SAME))) { on.extend(anims); continue }
+            put_in.push((kind.clone(), set, anims.clone()));
+            // its name: one the package gives this kind, the most used first, that nothing on the clip has
+            let mut uses: BTreeMap<&str, usize> = BTreeMap::new();
+            for k in kept.iter().filter(|k| k.entity == *path && alike(k) && k.read.frames.iter().any(|f| f.placed.is_some())) { *uses.entry(&k.read.name).or_default() += 1; }
+            let mut names: Vec<(&str, usize)> = uses.into_iter().collect();
+            names.sort_by_key(|n| std::cmp::Reverse(n.1));
+            // (one taken out leaves its name)
+            let gone = |k: &Kept| k.entity == *path && !e.layers.contains_key(k.read.layer.as_str()) && now_on.get(&(k.entity.as_str(), k.read.layer.as_str())).is_some_and(|on| !on.is_empty());
+            let taken: BTreeSet<&str> = kept.iter().filter(|k| k.read.clip == clip && !gone(k)).map(|k| k.read.name.as_str()).chain(named.iter().filter(|n| n.0 == clip).map(|n| n.1.as_str())).collect();
+            let first = if alike(like) { like.read.name.as_str() } else { base.unwrap_or_default() };
+            let name = names.iter().map(|n| n.0).chain([first]).find(|n| !taken.contains(n)).map(String::from).unwrap_or_else(|| fresh_name(first, taken.iter().copied()));
             let mut added = 0;
-            for (i, frame) in frames.into_iter().enumerate() {
-                let Some(n) = line.get(i * step).copied().flatten() else { continue };
+            let no_frame = (0..line.len()).step_by(step.max(1)).filter(|i| line[*i].is_some() && !at.contains_key(i)).count();
+            if no_frame > 0 { plan.not_written.push(format!("{label}: {no_frame} frame(s) of it the package has no clip frame for")); }
+            for (i, (clip, frame, back)) in at {
+                let Some(n) = line.get(i).copied().flatten() else { continue };
                 plan.changes.push(Change::Add { clip, chain: id.to_string(), frame, shape, name: name.clone(), matrix: then(&back, &then(&frame_of(&n), &unit_back)) });
                 added += 1;
             }
+            named.insert((clip, name.clone()));
             if added > 0 { plan.written.push(format!("{label}: added as {name}, {added} frame(s)")); }
         }
     }
@@ -1064,7 +1186,7 @@ mod tests {
         wide[2] *= 2.0;
         wide[5] *= 2.0;
         let new = [0.0, 0.0, 6.0, 6.0, 0.0, 3.0, 3.0];
-        let p = plan(&[k.clone()], &[("e".into(), entity(&[Some(wide), None, Some(new)]))], &[]).unwrap();
+        let p = plan(&[k.clone()], &[("e".into(), entity(&[Some(wide), None, Some(new)]))], &[], &[]).unwrap();
         assert_eq!(p.changes.len(), 3, "{:?}", p.changes);
         let Change::Move { frame: 0, depth: 3, matrix, .. } = &p.changes[0] else { panic!("{:?}", p.changes[0]) };
         assert!(close(&{ let r = rect(&then(&to_ed, matrix)); [r[0], r[1], r[2], r[3], 0.0, 0.0] }, &[wide[0], wide[1], wide[2], wide[3], 0.0, 0.0]));
@@ -1075,7 +1197,7 @@ mod tests {
         let unit = shape_frame(&k, &to_ed).unwrap();
         assert!(close(&then(&then(&to_ed, matrix), &unit), &frame_of(&new)));
         // untouched, nothing to write
-        assert!(plan(&[k], &[("e".into(), entity(&[Some(was), Some(was), None]))], &[]).unwrap().changes.is_empty());
+        assert!(plan(&[k], &[("e".into(), entity(&[Some(was), Some(was), None]))], &[], &[]).unwrap().changes.is_empty());
     }
 
     /// an animation of one layer (`L`) with these keyframes: length, box x, and its tween if it has one
@@ -1099,7 +1221,7 @@ mod tests {
     #[test]
     fn a_tweened_box_is_written_where_the_editor_shows_it_on_each_frame() {
         let xs = |e: Value| -> Vec<(u16, f64)> {
-            let p = plan(&[still(5)], &[("e".into(), e)], &[]).unwrap();
+            let p = plan(&[still(5)], &[("e".into(), e)], &[], &[]).unwrap();
             assert!(p.not_written.is_empty(), "{:?}", p.not_written);
             p.changes.iter().map(|c| match c { Change::Move { frame, matrix, .. } => (*frame, (matrix[4] * 1000.0).round() / 1000.0), c => panic!("{c:?}") }).collect()
         };
@@ -1113,7 +1235,7 @@ mod tests {
 
     #[test]
     fn an_animation_cut_short_or_taken_out_leaves_the_rest_of_its_clip_and_says_so() {
-        let run = |e: Value| plan(&[still(4)], &[("e".into(), e)], &[]).unwrap();
+        let run = |e: Value| plan(&[still(4)], &[("e".into(), e)], &[], &[]).unwrap();
         let p = run(tweening(&[(2, 0.0, None)]));
         assert!(p.changes.is_empty() && p.not_written.len() == 1 && p.not_written[0].contains("now 2 frame(s)"), "{p:?}");
         // the animation runs on without this layer: its boxes go
@@ -1149,7 +1271,7 @@ mod tests {
         let read = LayerRead { layer: "L".into(), name: "customBox".into(), occurrence: 0, clip: 1, clip_at: PLAIN, shift: [0.0; 2], frames: vec![FrameRead { frame: 0, placed: Some(placed) }] };
         let k = Kept { entity: "e".into(), kind: "CUSTOM_BOX_A".into(), anims: vec!["a".into()], flip: false, step: 1, read, was: vec![Some(was)] };
         let now = [3.0, 4.0, 20.0, 6.0, 75.0, 10.0, 3.0];
-        let p = plan(&[k], &[("e".into(), entity(&[Some(now)]))], &[]).unwrap();
+        let p = plan(&[k], &[("e".into(), entity(&[Some(now)]))], &[], &[]).unwrap();
         let Change::Move { matrix, .. } = &p.changes[0] else { panic!() };
         assert!(close(matrix, &frame_of(&now)), "{matrix:?}");
     }
@@ -1162,7 +1284,7 @@ mod tests {
         let k = |l: &str| Kept { entity: l.into(), kind: "HIT_BOX".into(), anims: vec!["a".into()], flip: false, step: 1, read: read("L"), was: vec![Some(was)] };
         let moved = |x: f64| { let mut b = was; b[0] = x; entity(&[Some(b)]) };
         for (second, said) in [(2.0, 1), (1.0, 0)] {
-            let p = plan(&[k("e1"), k("e2")], &[("e1".into(), moved(1.0)), ("e2".into(), moved(second))], &[]).unwrap();
+            let p = plan(&[k("e1"), k("e2")], &[("e1".into(), moved(1.0)), ("e2".into(), moved(second))], &[], &[]).unwrap();
             assert!(matches!(&p.changes[..], [Change::Move { matrix, .. }] if matrix[4] == 1.0) && p.not_written.len() == said, "{:?} {:?}", p.changes, p.not_written);
         }
     }

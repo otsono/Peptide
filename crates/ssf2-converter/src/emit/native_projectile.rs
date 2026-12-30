@@ -509,6 +509,18 @@ pub fn write(char_dir: &Path, model: &SourceModel, runtime: &Runtime, spec: &Obj
     plays_on(&anim_stats, model, pieces).map_err(|e| e.to_string())?;
     gaps.extend(written.gaps.iter().cloned());
     gaps.extend(taken.untaken.iter().cloned());
+    // (what it declares that nothing here takes and its own code never asks for by name)
+    let mut asked: BTreeSet<String> = BTreeSet::new();
+    for c in model.classes.values().filter(|c| own_names.contains(compile::short(&c.name))) {
+        for f in c.methods.iter().map(|m| &m.function).chain([&c.constructor]) {
+            crate::model::ast::walk_exprs(&f.body, &mut |e| if let Expr::Call(_, a) = e { for x in a { if let Expr::Str(s) = x { asked.insert(s.clone()); } } });
+        }
+    }
+    let t = crate::mappings::projectile_tables();
+    let takes = |k: &str| t.physics_map.iter().any(|m| m.ssf2 == k) || t.flag_map.iter().any(|m| m.ssf2 == k) || t.handled_in_script.iter().any(|h| h.ssf2 == k)
+        || t.unsaid.iter().any(|u| u == k) || compile::projectile_stats::table().takes(k);
+    gaps.extend(spec.stats.entries().iter().filter(|(k, v)| super::native_fighter::stated(v) && !takes(k) && !asked.contains(k)).map(|(k, _)| format!("declares {k}, which nothing here takes")));
+    gaps.extend(super::native_fighter::boxes_left(spec.stats.entries().iter().map(|(_, a)| a).chain([&spec.stats])));
     Ok((script, gaps))
 }
 

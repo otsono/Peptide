@@ -55,3 +55,17 @@ fn a_project_s_scripts_never_run_in_the_page() {
     assert_eq!((app.matches("trailWorld(").count(), app.matches("trailSim(").count()), (2, 2), "trailWorld or trailSim is called from the page");
     assert!(app.contains("setAttribute(\"sandbox\", \"allow-scripts\")") && app.contains("default-src 'none'"), "the worker's frame is not sealed");
 }
+
+/// Validate reads scripts that are not open: the first thing the game would stop at, with its line, and nothing for one that reads
+#[test]
+fn a_script_that_is_not_open_is_read_for_mistakes() {
+    let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui/script_editor.js")).unwrap();
+    let part = |from: &str, to: &str| { let a = src.find(from).expect(from); &src[a..a + src[a..].find(to).expect(to)] };
+    let js = format!("const TRAIL={{}};\n{}\n{}\nHX.api={{ types:{{}}, vars:{{}} }}; HX.lang='as3';\n\
+        for(const t of ['function initialize( {{', 'var a = 1;\\nvar b = (2;\\n', 'var x = 1;\\nif(x > 0) {{ x = 2; }}\\nvar final_ = {{ a: 1 }};\\n', '{{ hitbox0: {{ damage: .5, angle: 4.0e2 }} }}', 'for(i in 0...5) {{ a = -.25; }}', '']) console.log(JSON.stringify(hxErrorIn(t)));\n\
+        console.log(HX.lang, !!HX.api);", part("  const HX = {", "  // what the game itself has reported"), part("  // the text as pieces:", "  // ── the editor's own parts"));
+    let said = test_content::node::run(["-e", &js]);
+    let lines: Vec<&str> = said.lines().collect();
+    assert!(lines[0].starts_with("{\"line\":1,") && lines[1].starts_with("{\"line\":2,"), "{said}");
+    assert_eq!(lines[2..], ["null", "null", "null", "null", "as3 true"], "{said}");
+}

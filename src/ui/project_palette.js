@@ -201,7 +201,8 @@
     if(f.text==null) return;
     trailCodeFlush(); const mine=Object.keys((d.run||{}).paths||{}).find(id=>d.run.paths[id]===f.path);
     if(TRAIL.edits["file:"+f.path]===undefined||TRAIL.docs[f.path]===undefined) TRAIL.docs[f.path]=f.text; if(!editsHeld()[f.path]){ TRAIL.stamps[f.path]=f.stamp; if(mine) d.run.objects[mine]=f.text; }      // (an edit keeps the text and the stamp it was made over)
-    if(ED.statAsked&&ED.statAsked[f.path]===true){ ED.statAsked[f.path]=1; trailStage(); if(!ED.sel||ED.sel.kind==="layer"||ED.sel.kind==="trail") trailVars(); if(TRAIL.codeOn&&TRAIL.code==="file:"+f.path) trailCodeFill(); return; }
+    if(ED.statAsked&&ED.statAsked[f.path]===true){ ED.statAsked[f.path]=1; trailStage(); if(!ED.sel||ED.sel.kind==="layer"||ED.sel.kind==="trail") trailVars(); if(TRAIL.codeOn&&TRAIL.code==="file:"+f.path) trailCodeFill();
+      const w=ED.dupWait; if(w&&w.path===f.path){ ED.dupWait=null; const now=trailNow(); if(now&&now.name===w.name) edLayerDuplicate(w.id); } return; }
     if(/\.palettes$/i.test(f.path)){ const asked=PAL.asked===f.path; PAL.asked=null; if(PAL.pending){ const q=PAL.pending; PAL.pending=null; palPreview(q.guid, q.url); return; } if(asked){ palDraw(); return; } palOpen(f.path); return; }
     TRAIL.code=mine?"obj:"+mine:"file:"+f.path; if(!TRAIL.codeOn) trailToggleCode(); else trailCodeFill();
     ED.sel={ kind:"file", file:{ path:f.path } }; trailVars();
@@ -216,7 +217,7 @@
   function edEntKey(path){ const e=edEntOf(path); return e?e.file:path.split("/").pop().replace(/\.entity$/, ""); }
   function edEntPath(key){ const e=((TRAIL.data||{}).entities||[]).find(x=>x.file===key); return e?e.path:null; }
   function edIsStage(stem){ const e=((TRAIL.data||{}).entities||[]).find(x=>x.file===stem); return !!e&&String(e.kind||"").toUpperCase()==="STAGE"; }
-  // PROJECT SETTINGS, in Properties: the project file's frame rate and publish folders, and the manifest (the package's id and
+  // PROJECT SETTINGS, in Properties: the project file's pixel snap and publish folders, and the manifest (the package's id and
   // each thing it declares, with the scripts that are its code, stats and costumes). each is changed in its own file's text
   const PROJ_MANIFEST="library/manifest.json", PROJ_LINKS=["scriptId","objectStatsId","animationStatsId","hitboxStatsId","costumesId","aiId"];
   function projNow(path){ const k="file:"+path, text=TRAIL.edits[k]!==undefined?TRAIL.edits[k]:TRAIL.docs[path]; if(text==null) return null; try{ return JSON.parse(text); }catch(x){ return null; } }
@@ -240,6 +241,9 @@
   function projManifest(fn){ projChange(PROJ_MANIFEST, fn); }
   // what the project is tested with in the game (peptide.json's test): a fighter for a project of none, and a stage
   function projTest(key, value){ projChange("peptide.json", v=>{ const t=v.test=v.test||{}; if(value) t[key]=value; else delete t[key]; if(!Object.keys(t).length) delete v.test; }); }
+  // (which of the two Live uses: a fighter plays as itself, a stage on itself, and music on Live's own stage)
+  function projTests(d, M){ const has=k=>((M&&M.content)||[]).some(c=>c&&c.type===k&&c.id), own=!!(d.run&&d.run.fighter)||has("character");
+    return own?["stage"]:has("stage")||(has("music")&&!has("assist"))?["fighter"]:["fighter", "stage"]; }
   function projContent(i, key, value){ projManifest(v=>{ const c=(v.content||[])[i]; if(!c) return false; if(value===""&&key!=="id"&&key!=="type") delete c[key]; else c[key]=value; }); }
   function projContentAdd(){ appPrompt("New Content", "", "Add", id=>projManifest(v=>{ if((v.content=v.content||[]).some(c=>c.id===id)) return false; v.content.push({ id:id, type:"customApiObject" }); })); }
   function projContentDrop(i){ projManifest(v=>{ if(!(v.content||[])[i]) return false; v.content.splice(i, 1); }); }
@@ -247,22 +251,20 @@
   function projPropsHtml(){         // the project file's and the manifest's settings, as rows (Properties, and Project Settings for the open project)
     const d=TRAIL.data, P=projNow(d.projectFile), M=projNow(PROJ_MANIFEST), esc=t=>trailEsc(t==null?"":t).replace(/"/g, "&quot;"), row=(k, v)=>"<tr class='own'><td class='k'>"+k+"</td><td class='v'>"+v+"</td></tr>";
     let h="<div class='tv-h'>"+trailEsc(String(d.projectFile||"").replace(/\.fraytools$/, ""))+"</div>";
-    if(P){ h+="<table class='tv-vars'>"+row("frame rate", "<input type='number' min='1' step='1' value='"+(+P.frame_rate||60)+"' onchange=\"projSet('frame_rate', Math.max(1, Math.round(+this.value||60)))\">")
-        +row("snap to pixel", "<select onchange=\"projSet('snapToPixel', this.value==='yes')\"><option"+(P.snapToPixel?" selected":"")+">yes</option><option"+(P.snapToPixel?"":" selected")+">no</option></select>")+"</table>";
+    if(P){ h+="<table class='tv-vars'>"+row("snap to pixel", "<select onchange=\"projSet('snapToPixel', this.value==='yes')\"><option"+(P.snapToPixel?" selected":"")+">yes</option><option"+(P.snapToPixel?"":" selected")+">no</option></select>")+"</table>";
       h+="<div class='l-label'>Publish folders</div><table class='tv-vars'>"+(P.publishFolders||[]).map((f, i)=>"<tr class='own'>"+(edCan("publishForms")||projFormOf(f.id)?"<td style='width:104px'><select aria-label='File Type' onchange='projFolderForm("+i+", this.value)'>"
           +(edCan("publishForms")?PROJ_FORMS.concat(projFormOf(f.id)?[]:[""]):[projFormOf(f.id), ""]).map(k=>"<option value='"+k+"'"+(projFormOf(f.id)===k?" selected":"")+">"+(k?k.toUpperCase():"Fraymakers")+"</option>").join("")+"</select></td>":"")+"<td class='v'><input value=\""+esc(f.path)+"\" onchange='projFolder("+i+", this.value)'></td><td style='width:26px'><button class='tv-ic' title='Remove' onclick='projFolder("+i+", null)'>"+PAL_ICONS.del+"</button></td></tr>").join("")
         +"</table><div class='tv-row' style='margin:4px 0 0;'><button class='tv-ic' title='Add a publish folder' onclick=\"appPrompt('Publish folder', './build', 'Add', p=>projFolder(1e9, p))\">"+PAL_ICONS.add+"</button></div>"; }
-    const T=(projNow("peptide.json")||{}).test||{};
-    h+="<div class='l-label'>Testing</div><table class='tv-vars'>"+row("fighter", "<input value=\""+esc(T.fighter)+"\" placeholder='Default' spellcheck='false' onchange=\"projTest('fighter', this.value.trim())\">")
-      +row("stage", "<input value=\""+esc(T.stage)+"\" placeholder='Default' spellcheck='false' onchange=\"projTest('stage', this.value.trim())\">")+"</table>";
-    if(M){ const ids=Object.keys(d.scriptIds||{}).sort(), pals=(d.palettes||[]).map(p=>p.id).filter(Boolean), types=["character","characterAi","projectile","assist","customApiObject","customGameObject","stage","music","matchRules"];
-      h+="<div class='l-label'>Package</div><table class='tv-vars'>"+row("resource id", "<input value=\""+esc(M.resourceId)+"\" onchange=\"projManifest(v=>{ v.resourceId=this.value.trim(); })\">")+"</table>";
+    const T=(projNow("peptide.json")||{}).test||{}, tests=projTests(d, M);
+    if(tests.length) h+="<div class='l-label'>Testing</div><table class='tv-vars'>"+tests.map(k=>row(k, "<input value=\""+esc(T[k])+"\" placeholder='Default' spellcheck='false' onchange=\"projTest('"+k+"', this.value.trim())\">")).join("")+"</table>";
+    if(M){ const ids=Object.keys(d.scriptIds||{}).sort(), pals=(d.palettes||[]).map(p=>p.id).filter(Boolean), types=["character","characterAi","projectile","assist","customApiObject","customGameObject","stage","music","matchRules"], links=edCan("manifestLinks");
+      if(links) h+="<div class='l-label'>Package</div><table class='tv-vars'>"+row("resource id", "<input value=\""+esc(M.resourceId)+"\" onchange=\"projManifest(v=>{ v.resourceId=this.value.trim(); })\">")+"</table>";
       (M.content||[]).forEach((c, i)=>{ const ty=types.indexOf(c.type)<0&&c.type?types.concat([c.type]):types, pick=(key, list)=>"<select onchange=\"projContent("+i+",'"+key+"',this.value)\"><option value=''></option>"+(list.indexOf(c[key])<0&&c[key]?list.concat([c[key]]):list).map(x=>"<option"+(x===c[key]?" selected":"")+">"+trailEsc(x)+"</option>").join("")+"</select>";
-        h+="<div class='l-label' style='display:flex;align-items:center;justify-content:space-between;'><span>"+trailEsc(c.id||"content")+"</span><button class='tv-ic' title='Remove this content' onclick='projContentDrop("+i+")'>"+PAL_ICONS.del+"</button></div><table class='tv-vars'>"
-          +row("id", "<input value=\""+esc(c.id)+"\" onchange=\"projContent("+i+",'id',this.value.trim())\">")+row("type", "<select onchange=\"projContent("+i+",'type',this.value)\">"+ty.map(x=>"<option"+(x===c.type?" selected":"")+">"+trailEsc(x)+"</option>").join("")+"</select>")
+        h+="<div class='l-label' style='display:flex;align-items:center;justify-content:space-between;'><span>"+trailEsc(c.id||"content")+"</span>"+(links?"<button class='tv-ic' title='Remove this content' onclick='projContentDrop("+i+")'>"+PAL_ICONS.del+"</button>":"")+"</div><table class='tv-vars'>"
+          +(!links?"":row("id", "<input value=\""+esc(c.id)+"\" onchange=\"projContent("+i+",'id',this.value.trim())\">")+row("type", "<select onchange=\"projContent("+i+",'type',this.value)\">"+ty.map(x=>"<option"+(x===c.type?" selected":"")+">"+trailEsc(x)+"</option>").join("")+"</select>"))
           +row("name", "<input value=\""+esc(c.name)+"\" onchange=\"projContent("+i+",'name',this.value)\">")+row("description", "<input value=\""+esc(c.description)+"\" onchange=\"projContent("+i+",'description',this.value)\">")
-          +PROJ_LINKS.map(k=>row(k.replace(/Id$/, "").replace(/([A-Z])/g, " $1").toLowerCase(), pick(k, k==="costumesId"?pals:k==="aiId"?(M.content||[]).map(x=>x.id).filter(x=>x&&x!==c.id):ids))).join("")+"</table>"; });
-      h+="<div class='tv-row' style='margin:8px 0 0;'><button class='tv-ic' title='Add content' onclick='projContentAdd()'>"+PAL_ICONS.add+"</button></div>"; }
+          +(links?PROJ_LINKS:[]).map(k=>row(k.replace(/Id$/, "").replace(/([A-Z])/g, " $1").toLowerCase(), pick(k, k==="costumesId"?pals:k==="aiId"?(M.content||[]).map(x=>x.id).filter(x=>x&&x!==c.id):ids))).join("")+"</table>"; });
+      if(links) h+="<div class='tv-row' style='margin:8px 0 0;'><button class='tv-ic' title='Add content' onclick='projContentAdd()'>"+PAL_ICONS.add+"</button></div>"; }
     return h;
   }
   // ── GITHUB, in Settings: the app's, not a project's. sign in with github, how new repositories are made
@@ -762,17 +764,21 @@
         k.length=f-at; l.keyframes.splice(i+1, 0, made); return made; } at+=k.length; }
     return l.keyframes[l.keyframes.length-1];
   }
+  // the keyframe's script is now this: an edit of its code, and shown where the script is open
+  function edSoundCode(now, l, k, code){ const key="frame:"+now.name+"|"+l.id+"|"+k.id; codeKeep(key, code); if(TRAIL.boxKey===key) trailCodeFill(); }
+  // (and in every other window, whose box may have that script open)
+  function edSoundTold(){ if(peerAny()){ peerTell(); peerCall("all", "trailCodeDrop"); } }
   function edSoundAdd(id, f, quiet, layer){
-    const now=trailNow(); if(!now||!now.move||!id) return; edTouch(now); let l=(layer&&now.move.layers.find(x=>x.id===layer&&x.type==="FRAME_SCRIPT"&&!x.locked))||now.move.layers.find(x=>x.type==="FRAME_SCRIPT"&&!x.locked);
+    trailCodeFlush(); const now=trailNow(); if(!now||!now.move||!id) return; edTouch(now); let l=(layer&&now.move.layers.find(x=>x.id===layer&&x.type==="FRAME_SCRIPT"&&!x.locked))||now.move.layers.find(x=>x.type==="FRAME_SCRIPT"&&!x.locked);
     if(!l){ l={ id:edUid(), name:"Scripts", type:"FRAME_SCRIPT", kind:null, hidden:false, locked:false, language:edScriptLang(), keyframes:[{ id:edUid(), start:0, length:Math.max(1, now.move.total||1), symbol:null, name:null, code:"", tweened:null }] }; now.move.layers.push(l); }
-    const k=edKeyAtFrame(l, Math.max(0, f)), code=String(k.code||""); k.code=(code&&!/\n$/.test(code)?code+"\n":code)+sndLine(now, id, l)+"\n";
-    edShaped(now); sndInfo(id); if(!quiet){ trailLanes(); histMark(); }
+    const k=edKeyAtFrame(l, Math.max(0, f)), code=String(k.code||""); edSoundCode(now, l, k, (code&&!/\n$/.test(code)?code+"\n":code)+sndLine(now, id, l)+"\n");
+    edShaped(now); edSoundTold(); sndInfo(id); if(!quiet){ trailLanes(); histMark(); }
   }
   function edSoundRemove(layerId, kfId, id, quiet){
-    const now=trailNow(), l=now&&now.move&&edLayerOf(now, layerId), k=l&&l.keyframes.find(q=>q.id===kfId); if(!k) return false; edTouch(now);
+    trailCodeFlush(); const now=trailNow(), l=now&&now.move&&edLayerOf(now, layerId), k=l&&l.keyframes.find(q=>q.id===kfId); if(!k) return false; edTouch(now);
     const lines=String(k.code||"").split("\n"), i=lines.findIndex(t=>t.indexOf(sndLang(l).word)>=0&&(t.indexOf("\""+id+"\"")>=0||t.indexOf("'"+id+"'")>=0)); if(i<0) return false; lines.splice(i, 1);
-    k.code=lines.join("\n"); const j=l.keyframes.indexOf(k); if(!k.code.trim()&&j>0){ l.keyframes[j-1].length+=k.length; l.keyframes.splice(j, 1); }
-    edShaped(now); if(!quiet){ trailLanes(); histMark(); } return true;
+    const code=lines.join("\n"), j=l.keyframes.indexOf(k); if(!code.trim()&&j>0){ l.keyframes[j-1].length+=k.length; l.keyframes.splice(j, 1); } else edSoundCode(now, l, k, code);
+    edShaped(now); edSoundTold(); if(!quiet){ trailLanes(); histMark(); } return true;
   }
   function edSoundMove(c, f){ if(c.fixed||f===c.start) return; if(edSoundRemove(c.layer.id, c.key.id, c.id, true)) edSoundAdd(c.id, f, true, c.layer.id); trailLanes(); histMark(); }
   // a script layer's sounds: a row under it, muted and locked on this page only (the file has no such row: its sounds are its code's)
@@ -897,8 +903,9 @@
     $("trail-lib-of").textContent=stem&&!home?stem:"";
     if(home) (d.entries||[]).forEach((e, i)=>{ if(!entryGone(i)) count[e.move]=(count[e.move]||0)+1; });
     const names=((entity&&entity.animations)||[]).slice(); Object.keys(count).forEach(n=>{ if(names.indexOf(n)<0) names.unshift(n); });
+    const held=animHeld(), cut=held&&held.cut&&held.entity===stem?held:null;
     const seq=(TRAIL.seq||[]).length>1?TRAIL.seq:[], show=names.filter(n=>!want||n.toLowerCase().indexOf(want)>=0), item=n=>
-      "<button class='tv-item"+(now&&now.name===key(n)?" on":"")+(seq.indexOf(key(n))>=0?" in-seq":"")+"' data-name=\""+trailEsc(n).replace(/"/g,"&quot;")+"\" onclick='edListPick(event, this.dataset.name)'><span class='nm'>"+trailEsc(n)+"</span>"+(seq.indexOf(key(n))>=0?"<span class='seq-n'>"+(seq.indexOf(key(n))+1)+"</span>":"")+"</button>";
+      "<button class='tv-item"+(now&&now.name===key(n)?" on":"")+(seq.indexOf(key(n))>=0?" in-seq":"")+(cut&&cut.names.indexOf(n)>=0?" cut":"")+"' data-name=\""+trailEsc(n).replace(/"/g,"&quot;")+"\" onclick='edListPick(event, this.dataset.name)'><span class='nm'>"+trailEsc(n)+"</span>"+(seq.indexOf(key(n))>=0?"<span class='seq-n'>"+(seq.indexOf(key(n))+1)+"</span>":"")+"</button>";
     // the ones with trails first, then all of them in the entity's own order
     const was=box.scrollTop;
     box.innerHTML=show.map(item).join("")
@@ -939,6 +946,7 @@
     if(dkCompactMode()){ PH.view="edit"; if(DKC.detent==="full") DKC.detent="half"; requestAnimationFrame(()=>dkLay()); }      // (a phone: the animation picked from the list opens, the timeline down to half)
     fileClose();
     const d=TRAIL.data; if(!d) return; const home=stem===TRAIL.home, key=home?name:stem+"::"+name;
+    if(!TRAIL.playing&&(trailNow()||{}).name!==key){ ED.keys={}; ED.part=null; ED.lays=null; }      // (what was picked is in the one left)
     if(home){ const i=(d.entries||[]).findIndex((e, j)=>e.move===name&&!entryGone(j)); if(i>=0){ trailPick(i); return; } }
     TRAIL.anim=key; TRAIL.frame=1; ED.sel=null;
     if(d.moves[key]){ trailDraw(); return; }
@@ -952,15 +960,15 @@
     const d=TRAIL.data; if(!d||!r||!r.move) return; TRAIL.animAsked=null; const p=r.key.split("::"), stem=p[0], name=p.slice(1).join("::");
     if(TRAIL.also.indexOf(r.key)<0) TRAIL.also.push(r.key);
     d.moves[r.key]=r.move; if(stem===TRAIL.home&&!d.moves[name]) d.moves[name]=r.move;
-    seqRead();
+    if(window.__peerQuiet) setTimeout(seqRead, 0); else seqRead();
     d.imageEntity=d.imageEntity||{}; Object.keys(r.imageEntity||{}).forEach(g=>{ if(!d.imageEntity[g]) d.imageEntity[g]=r.imageEntity[g]; });
     d.imageStamps=Object.assign(d.imageStamps||{}, r.imageStamps||{}); picTake(r); d.images=d.images||{};
     const ids=Object.keys(r.images||{}); let left=ids.length;
-    const done=()=>{ edReapply({ moves:{ [r.key]:r.move } }); trailStatus(""); trailFillPickers(); trailDraw(); trailKitDone(); };
+    const done=()=>{ edReapply({ moves:Object.assign({ [r.key]:r.move }, d.moves[name]===r.move?{ [name]:r.move }:{}) }); trailStatus(""); trailFillPickers(); trailDraw(); trailKitDone(); setTimeout(edFlipMore, 0); };      // (once what another window sent is done with: until then this one asks for nothing)
     if(!left){ done(); return; }
     ids.forEach(id=>{ d.images[id]=r.images[id]; picLoad(id, r.images[id], (r.imageStamps||{})[id], ()=>{ if(--left===0) done(); }); });
   };
-  window.onTrailAnimError=function(key, msg){ TRAIL.animAsked=null; trailFail(msg); };
+  window.onTrailAnimError=function(key, msg){ TRAIL.animAsked=null; ED.flips=(ED.flips||[]).filter(w=>!w.names.some(n=>w.stem+"::"+n===key)); trailFail(msg); setTimeout(edFlipMore, 0); };
   // ── PICTURES HELD. a picture the host sent is kept here by its guid with the stamp it came with (when it last changed,
   // its size); a read of the project names the stamps it would send and leaves out the pictures held as they are
   const PIC={};
@@ -1292,7 +1300,7 @@
   // where there is no console, an error is said in a dialog)
   function toast(text, kind){
     text=String(text||"").trim(); if(!text) return; const bad=kind==="err"||kind==="error";
-    const o=$("app-log"); if(o){ const d=document.createElement("div"); d.className="ln"+(bad?" err":kind==="ok"?" ok":""); d.innerHTML="<span class='at'></span><span class='tx'></span>";
+    const o=$("app-log"); if(o){ const d=document.createElement("div"); d.className="ln"+(bad?" err":kind==="ok"||kind==="warn"?" "+kind:""); d.innerHTML="<span class='at'></span><span class='tx'></span>";
       d.querySelector(".at").textContent=new Date().toTimeString().slice(0, 8); d.querySelector(".tx").textContent=text; o.appendChild(d); while(o.children.length>200) o.firstChild.remove(); o.scrollTop=o.scrollHeight; }
     if(!bad) return;
     if($("screen-trail")&&$("screen-trail").classList.contains("active")) dkReveal("console"); else appAsk("Error", text, [{ label:"OK", primary:true }]);
@@ -1314,7 +1322,9 @@
       add("Project", "Save", ()=>appAct("save"), k+"S"); add("Project", "Export", ()=>appAct("export"), k+"E");
       add("Project", "Publish", ()=>appGuard(()=>runPack(d.path))); add("Project", "Validate Project", ()=>projectValidate()); add("Project", "Reload", ()=>appGuard(trailReload)); add("Project", "Project Settings…", ()=>projOpen()); add("Project", "Versions…", ()=>{ projOpen(); psetHistLoad(); });
       add("Edit", "Undo", ()=>histUndo(), k+"Z"); add("Edit", "Redo", ()=>histRedo(), APP_MAC?"⇧⌘Z":"Ctrl+Y");
-      if(ED.sel&&ED.sel.kind==="layer"){ add("Edit", "Duplicate Layer", ()=>edLayerDuplicate(ED.sel.id)); add("Edit", "Center on Origin", ()=>edCenterOrigin()); }
+      if(ED.sel&&ED.sel.kind==="layer"){ add("Edit", "Duplicate Layer", ()=>edLayerDuplicate(ED.sel.id)); }
+      if(edTargets(trailNow()).length){ add("Edit", "Align to Stage", ()=>edAlign()); if(edGroup(trailNow()).length) add("Edit", "Align Each to Stage", ()=>edAlign(true)); add("Edit", "Center on Origin", ()=>edCenterOrigin()); add("Edit", "Flip Horizontally", ()=>edFlip()); }
+      const open=animOpenName(); if(open) add("Edit", "Flip "+open+" Horizontally", ()=>edFlipAnims(TRAIL.entityOpen||TRAIL.home, [open])); if(open&&(animTargets().length||edCan("animationsAnywhere"))) add("Edit", "Copy "+open+" to Entity…", ()=>{ showScreen("trail"); animSend(open); });
       if(HIST.at>0) add("Edit", "Undo History", ()=>histMenu($("hist-undo")));
       Object.keys(DK.panes).forEach(id=>add("Panels", (dkState().hidden[id]?"Show ":"Hide ")+DK.panes[id], ()=>{ showScreen("trail"); dkToggle(id); }));
       add("Panels", "Reset Panels", ()=>{ showScreen("trail"); dkReset(); });
@@ -1449,12 +1459,71 @@
   // an entity's animations, made, copied, renamed and deleted in its file (the one open in the Animations tab), and a new entity
   function animOp(what, name){
     const d=TRAIL.data; if(!d) return; const stem=TRAIL.entityOpen||TRAIL.home, key=n=>stem===TRAIL.home?n:stem+"::"+n;
-    const go=op=>{ if(name){ TRAIL.also=TRAIL.also.filter(a=>a!==stem+"::"+name&&a!==name); if(what!=="duplicate"&&TRAIL.anim===key(name)) TRAIL.anim=what==="rename"?key(op.to):null; if(what==="rename"&&TRAIL.also.indexOf(stem+"::"+op.to)<0) TRAIL.also.push(stem+"::"+op.to); }
+    const go=op=>{ if(name){ TRAIL.also=TRAIL.also.filter(a=>a!==stem+"::"+name&&a!==name); if(what!=="duplicate"&&TRAIL.anim===key(name)) TRAIL.anim=what==="rename"?key(op.to):null; if(what==="rename"&&ED.anims&&ED.anims.entity===stem) ED.anims.names=ED.anims.names.map(n=>n===name?op.to:n); if(what==="rename"&&TRAIL.also.indexOf(stem+"::"+op.to)<0) TRAIL.also.push(stem+"::"+op.to); }
       TRAIL.libShown=null; libOp(Object.assign({ op:"animation", entity:stem, do:what }, op)); };
     if(what==="delete"){ const used=(d.entries||[]).some(e=>e.move===name)&&stem===TRAIL.home;
       appAsk("Delete "+name+"?", (used?"A trail uses it. ":"")+"It moves to the project's .peptide-trash folder.", [{ label:"Cancel", quiet:true }, { label:"Delete", primary:true, act:()=>go({ name:name }) }]); return; }
     appPrompt(what==="new"?"New animation":what==="duplicate"?"Duplicate "+name:"Rename "+name, what==="new"?"":what==="duplicate"?name+"_copy":name, what==="new"?"Create":what==="duplicate"?"Duplicate":"Rename",
       to=>{ if(what==="new") go({ name:to }); else if(to!==name) go({ name:name, to:to }); });
+  }
+  // whether an entity (by its path) takes an animation of another: an SSF2 package has a clip for its fighters, projectiles and
+  // effects only (an older project does not say which until it is published)
+  function animTakes(path){ const t=(TRAIL.data||{}).takesAnimations; return edCan("animationsAnywhere")||!t||t.indexOf(path)>=0; }
+  // the entities an animation of the open one can go to
+  function animTargets(){ const d=TRAIL.data, stem=TRAIL.entityOpen||TRAIL.home; return ((d&&d.entities)||[]).filter(e=>!e.broken&&e.file!==stem&&animTakes(e.path)); }
+  // an animation of the open entity, or all the selected ones it is among, in the entity's order
+  function animPicked(name){
+    const d=TRAIL.data, stem=TRAIL.entityOpen||TRAIL.home, seq=TRAIL.seq||[]; if(seq.indexOf(overKey(stem, name))<0) return [name];
+    return ((((d&&d.entities)||[]).find(e=>e.file===stem)||{}).animations||[]).filter(n=>seq.indexOf(overKey(stem, n))>=0);
+  }
+  function animCalled(names){ return names.length>1?names.length+" Animations":names[0]; }
+  // animations of the entity `stem` put where `to` says (`into`: an entity, or `make`: a new one's file)
+  function animsPut(stem, names, move, to, then){
+    appGuard(()=>{
+      TRAIL.putWas={ also:TRAIL.also, seq:TRAIL.seq, anim:TRAIL.anim, held:ED.anims };      // (put back if it is refused)
+      if(move){ const gone=names.map(n=>overKey(stem, n)); TRAIL.also=TRAIL.also.filter(a=>names.every(n=>a!==stem+"::"+n&&a!==overKey(stem, n))); TRAIL.seq=[]; if(gone.indexOf(TRAIL.anim)>=0) TRAIL.anim=null; }
+      TRAIL.libShown=null; if(then) then(); libOp(Object.assign({ op:"animations", entity:stem, names:names, move:!!move }, to));
+    });
+  }
+  // CUT, COPY AND PASTE in the animations list. what is copied is which animations, so a paste has them as they are by then;
+  // cut ones are dimmed, and stay where they are until they are pasted
+  function animCopy(names, cut){ const d=TRAIL.data; if(!d||!names.length||(cut&&!edCan("animationsAnywhere"))) return 0; ED.anims={ project:d.path, entity:TRAIL.entityOpen||TRAIL.home, names:names, cut:!!cut }; ED.clip=null; trailLibrary(); peerSoon(); return names.length; }
+  // (what an undo or a delete took is no longer held)
+  function animHeld(){ const d=TRAIL.data, a=ED.anims, e=a&&d&&a.project===d.path&&(d.entities||[]).find(x=>x.file===a.entity); return e&&a.names.every(n=>(e.animations||[]).indexOf(n)>=0)?a:null; }
+  function animCanPaste(stem){ const a=animHeld(), e=a&&TRAIL.data.entities.find(x=>x.file===stem); return !!e&&!e.broken&&(!a.cut||a.entity!==stem)&&animTakes(edEntPath(stem)); }
+  function animPaste(stem){ stem=stem||TRAIL.entityOpen||TRAIL.home; const a=animHeld(); if(!animCanPaste(stem)) return 0; animsPut(a.entity, a.names, a.cut, { into:stem }, ()=>{ if(a.cut) ED.anims=null; peerSoon(); }); return a.names.length; }
+  // (the list is what the keys act on from a press in it until one anywhere else)
+  let ANIM_HAND=false; document.addEventListener("pointerdown", e=>{ if(e.target.closest&&!e.target.closest(".ctx")) ANIM_HAND=!!e.target.closest("#trail-lib"); }, true);
+  function animOpenName(){ const now=trailNow(), stem=TRAIL.entityOpen||TRAIL.home; return now&&now.move&&now.name&&overKey(stem, seqName(now.name))===now.name?seqName(now.name):null; }
+  function animKey(k){
+    const name=animOpenName();
+    if(k==="v"){ if(!ED.anims) return 0; animPaste(); return 1; }
+    if(!ANIM_HAND||!name||TRAIL.view) return 0; animCopy(animPicked(name), k==="x"); return 1;
+  }
+  // the same, to an entity picked in a dialog or a new one
+  function animSend(name){
+    const d=TRAIL.data; if(!d) return; const stem=TRAIL.entityOpen||TRAIL.home, any=edCan("animationsAnywhere"), targets=animTargets(), esc=t=>trailEsc(t).replace(/"/g, "&quot;"), names=animPicked(name), what=animCalled(names);
+    appAsk("Copy "+what, "", [{ label:"Cancel", quiet:true }].concat(any?[{ label:"Move", act:()=>go(true) }]:[], [{ label:"Copy", primary:true, act:()=>go(false) }]));
+    const box=$("ask"), p=box.querySelector("p"), form=document.createElement("div"); form.className="send";
+    form.innerHTML="<select class='l-input' aria-label='Entity'>"+(any?"<option value=''>New Entity</option>":"")+targets.map(e=>"<option value=\""+esc(e.file)+"\">"+trailEsc(e.file)+"</option>").join("")+"</select><input class='l-input' aria-label='Name' spellcheck='false'>";
+    p.before(form); const sel=form.querySelector("select"), input=form.querySelector("input"), acts=[...box.querySelectorAll(".row button")].slice(1); input.value=names[0];
+    if(targets.some(e=>e.file===TRAIL.sendTo)) sel.value=TRAIL.sendTo;
+    const show=()=>{
+      const to=targets.find(e=>e.file===sel.value), pal=s=>JSON.stringify(edEntityPalette(s)), said=[]; input.hidden=!!to;
+      const both=to?names.filter(n=>(to.animations||[]).indexOf(n)>=0):[], trails=stem===TRAIL.home&&(d.entries||[]).some((e, i)=>names.indexOf(e.move)>=0&&!entryGone(i));
+      if(both.length) said.push(to.file+" already has "+(both.length>1?both.length+" of these names":both[0])+", so the copy gets a new name.");
+      if(to&&pal(to.file)!==pal(stem)) said.push(to.file+" uses another palette, so colors may change.");
+      if(trails&&any) said.push("Trails stay with "+stem+".");
+      p.textContent=said.join(" "); p.hidden=!said.length; acts.forEach(b=>b.disabled=!to&&!input.value.trim());
+    };
+    const go=move=>{
+      const to=sel.value, op={};
+      if(to) op.into=to; else { const n=input.value.trim().replace(/\.entity$/i, ""); if(!n) return; const at=(edEntPath(stem)||"library/entities/x").split("/").slice(0, -1).join("/"); op.make=at+"/"+n+".entity"; TRAIL.tree[at]=true; }
+      TRAIL.sendTo=to; animsPut(stem, names, move, op);
+    };
+    sel.onchange=()=>{ show(); if(!sel.value){ input.focus(); input.select(); } }; input.oninput=show;
+    input.addEventListener("keydown", e=>{ if(e.key==="Enter"&&!acts[acts.length-1].disabled){ e.preventDefault(); e.stopPropagation(); acts[acts.length-1].click(); } });
+    show(); if(sel.value) sel.focus(); else { input.focus(); input.select(); }
   }
   function entityNew(into, like){ appPrompt("New Entity", "", "Create", name=>{ if(!/\.entity$/i.test(name)) name+=".entity"; const at=/^library\/entities(\/|$)/.test(into)?into:"library/entities"; TRAIL.tree[at]=true; libOp({ op:"entity", path:at+"/"+name, like:like||TRAIL.home }); }); }
   function stageOpenFor(project){ STAGE.back="trail"; $("stage-back").title="Editor"; showScreen("stage"); ipcSend("@@stage:load:"+project); }
@@ -1885,7 +1954,7 @@
     const d=TRAIL.data; if(!d) return null; const e0=TRAIL.anim?null:(d.entries||[])[TRAIL.entry], entry=e0&&!entryGone(TRAIL.entry)?e0:null, name=TRAIL.anim||(e0&&e0.move)||null;
     return { entry:entry, name:name, move:name?d.moves[name]:null };
   }
-  function trailPick(i){ ED.sel={ kind:"trail", entry:i }; TRAIL.entry=i; TRAIL.anim=null; TRAIL.frame=1; trailCodeFill(); trailDraw(); }
+  function trailPick(i, boxes){ ED.sel={ kind:"trail", entry:i, boxes:!!boxes }; TRAIL.entry=i; TRAIL.anim=null; TRAIL.frame=1; trailCodeFill(); trailDraw(); }
   // any animation: one with a trail listed opens that trail; another is read from the project (once) and shown as it is
   function trailPickAnim(name){ edOpenAnim(TRAIL.home, name); }
   function trailSwitch(id, on){ const e=$(id); if(e) e.classList.toggle("on", !!on); }      // (a lit icon shows what is so, however it came to be)
@@ -1945,6 +2014,11 @@
     if(r.error){ trailFail("error: "+r.error); return; } trailStatus("");
     LIVE.owed=!!r.need; LIVE.match=!!r.match; liveOwed(); if(!r.need) liveUpdated();
   };
+  // what of the project the match plays without, and what is wrong with what it was given: only the lines not said yet come
+  window.onTrailLeft=function(t){
+    let r={}; try{ r=JSON.parse(t); }catch(x){} if(!TRAIL.liveOn) return; if(r.missing!=null) LIVE.missing=r.missing;
+    warnSaid(r.left, "Live plays the project without these changes:"); warnSaid(r.warnings);
+  };
   // a change the game has to start over for: said on the game, with the button that does it (a new match where that is enough, the
   // project as it is by now either way, saved or not)
   function liveOwed(){ $("live-owed").hidden=!(LIVE.owed&&TRAIL.liveOn&&TRAIL.liveState==="ready"); }
@@ -1952,7 +2026,7 @@
   // the game has the new values: a ring runs out across the game and a capsule says so
   function liveUpdated(){
     const st=document.querySelector(".tv-stage"); if(!st) return; st.querySelectorAll(".live-pulse,.live-chip").forEach(x=>x.remove());
-    const chip=document.createElement("div"); chip.className="live-chip"; chip.textContent="Updated"; st.appendChild(chip);
+    const chip=document.createElement("div"); chip.className="live-chip"; chip.textContent=LIVE.missing?"Partly Updated":"Updated"; st.appendChild(chip);
     if(MOTION_OK()){ const ring=document.createElement("div"); ring.className="live-pulse"; st.appendChild(ring); ring.addEventListener("animationend", ()=>ring.remove()); }
     chip.addEventListener("animationend", e=>{ if(e.animationName==="chip-out") chip.remove(); });
   }
@@ -2104,6 +2178,8 @@
     const head=document.createElement("span"); head.className="ds"; head.textContent="DESYNC!"; out.appendChild(head); out.appendChild(document.createTextNode(" May not be rollback safe."));
     const dbg=document.createElement("div"); dbg.className="dbg"; dbg.textContent=r.error?r.error:n+" rolled back · "+r.differs.map(d=>(d.who?"P"+d.who+" ":"")+d.now+(d.was?", was "+d.was:"")).join(" · "); out.appendChild(dbg);
   }
+  // (the animation the loop plays: the one that was open as Live started, whichever is open now)
+  function liveLoops(){ return TRAIL.liveKind!=="character"||TRAIL.liveHandOnly||TRAIL.liveClip||TRAIL.liveRec?"":String(TRAIL.liveMove||"").split("::").pop(); }
   function liveStrip(){
     liveConSync();
     const s=$("trail-live-strip"); if(!s) return; s.parentNode.classList.toggle("live", !!TRAIL.liveOn); s.parentNode.classList.toggle("under", !!TRAIL.liveOn&&GAMEVIEW.mac); if(!TRAIL.liveOn){ trayNear(); return; }
@@ -2111,7 +2187,7 @@
     if(document.activeElement!==$("live-volume")||+$("live-volume").value!==o.volume) $("live-volume").value=o.volume; $("live-mute").innerHTML=TRAIL_ICONS[o.volume?"sound":"soundoff"]; $("live-mute").title=o.volume?"Mute":"Unmute"; $("live-mute").classList.toggle("on", !o.volume);
     const b=$("live-rec"), on=TRAIL.liveRec||0, clip=TRAIL.liveClip; b.classList.toggle("rec", on>0); b.classList.toggle("wait", on===1); b.title=on?"Stop Recording":"Record Clip";
     b.innerHTML=on?'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/></svg>':'<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5.5" fill="#c0392b" stroke="none"/></svg>';
-    $("live-loop").title=clip||on?"Loop Clip":"Loop"; $("live-clip").hidden=!clip; if(clip) $("live-clip-len").textContent=clip.seconds.toFixed(1)+" s";
+    $("live-loop").title=clip||on?"Loop Clip":"Loop"; { const m=$("live-move"); m.textContent=liveLoops(); m.hidden=!m.textContent; } $("live-clip").hidden=!clip; if(clip) $("live-clip-len").textContent=clip.seconds.toFixed(1)+" s";
     liveTestDraw(); trayNear();
   }
   // the stage's trays (its corners of buttons, the strip in Live) grow solid as the mouse nears them; a strip

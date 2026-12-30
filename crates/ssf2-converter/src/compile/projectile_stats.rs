@@ -64,6 +64,9 @@ pub fn holds(when: Option<&str>, v: f64) -> bool {
 }
 
 impl ProjectileStats {
+    /// whether a row is this stat's, or reads it
+    pub fn takes(&self, stat: &str) -> bool { self.code.iter().any(|(k, c)| k == stat || c.reads.iter().any(|r| r == stat)) }
+
     /// the `when` a stat's switch holds for: its own row's, or any value but false and 0
     /// whether a stat's row draws an effect the stat names (`when` `effect`)
     pub fn is_effect(&self, stat: &str) -> bool {

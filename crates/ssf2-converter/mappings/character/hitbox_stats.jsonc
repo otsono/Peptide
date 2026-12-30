@@ -83,6 +83,11 @@
     "bypassHeavyArmor", "bypassSuperArmor"
   ],
 
+  // What a box states with no field, flag or rule of its own that leaves no gap: read with the angle
+  // (`reversableAngle`), or left to this engine on every hit (which of two hits wins, and the effect and
+  // sound a hit makes). Any other it states is said in the object's gaps.
+  "unsaid": ["reversableAngle", "priority", "chargedPriority", "effect_id", "effectSound"],
+
   "fields": [
     { "fm_field": "damage",          "ssf2_keys": ["damage"] },
     { "fm_field": "angle",           "ssf2_keys": ["direction", "angle"] },

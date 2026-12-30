@@ -10,6 +10,7 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     static ORDER: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static ROOT: Cell<Option<u16>> = const { Cell::new(None) };
+    static TIMELINES: RefCell<Vec<(std::path::PathBuf, u16, bool)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// conversions on this thread are for a project kept in SSF2's format until the guard drops
@@ -21,6 +22,7 @@ impl Drop for Guard {
         ON.with(|o| o.set(false));
         ORDER.with(|o| o.borrow_mut().clear());
         ROOT.with(|r| r.set(None));
+        TIMELINES.with(|t| t.borrow_mut().clear());
     }
 }
 
@@ -29,6 +31,12 @@ pub fn on() -> bool { ON.with(Cell::get) }
 /// the fighter's frame labels, in its timeline's order
 /// the fighter's own timeline and its labels in order, as the conversion read them
 pub fn order() -> (Option<u16>, Vec<String>) { (ROOT.with(Cell::get), ORDER.with(|o| o.borrow().clone())) }
+
+/// the clip of the package an entity file was made from, and whether it is a fighter's
+pub(crate) fn note(entity: &std::path::Path, clip: u16, fighter: bool) { if on() { TIMELINES.with(|t| t.borrow_mut().push((entity.to_path_buf(), clip, fighter))) } }
+
+/// every entity file made from a clip of the package itself, with that clip, and whether it is a fighter's
+pub fn timelines() -> Vec<(std::path::PathBuf, u16, bool)> { TIMELINES.with(|t| t.borrow().clone()) }
 
 pub(crate) fn set_root(id: Option<u16>) { ROOT.with(|r| r.set(id)); }
 

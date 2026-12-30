@@ -66,3 +66,13 @@ fn what_no_file_has_is_reported_once() {
     let hero = Project::convert(&[("rival", &Fighter::rival().edit(|f| f.moves.truncate(1)).package()), ("misc", common::misc_package())], |_| {});
     assert!(hero.summary.missing.borrowed.is_empty() && !hero.summary.missing.costumes, "{:?}", hero.summary.missing);
 }
+
+/// a costume table with nothing for the fighter, or one that does not read, leaves its costumes a guess: said
+#[test]
+fn costumes_made_from_the_art_are_said() {
+    let with = |table: &[u8]| Project::convert(&[("rival", &Fighter::rival().edit(|f| f.moves.truncate(1)).package()), ("misc", table)], |_| {}).summary;
+    let guessed = |s: &ssf2_converter::ConversionSummary| s.warnings.iter().any(|w| w == "rival: its costumes aren't in the costume table found, so they were made from its art");
+    let others: Vec<_> = test_content::costumes().into_iter().filter(|(who, _)| who != "rival").collect();
+    let (all, lacks, broken) = (with(common::misc_package()), with(&test_content::misc(&others)), with(b"no table"));
+    assert_eq!([&all, &lacks, &broken].map(|s| (guessed(s), s.missing.costumes)), [(false, false), (true, false), (false, true)]);
+}

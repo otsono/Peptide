@@ -210,6 +210,12 @@ pub fn run_cli_as(args: &[String], native: bool) -> anyhow::Result<()> {
             println!("    - {w}");
         }
     }
+    if !summary.left_out.is_empty() {
+        println!("  left out of its source (port_report.json in the project's folder has each):");
+        for l in &summary.left_out {
+            println!("    - {l}");
+        }
+    }
     // (what it borrows from files it was not given, and how to give them)
     if summary.missing.costumes {
         println!("  no costume table: pass misc.ssf with --misc-ssf");

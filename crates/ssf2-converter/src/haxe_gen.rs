@@ -149,6 +149,7 @@ pub fn generate(output_dir: &Path, char_name: &str, char_pascal: &str, data: &Ch
         &entity_gen::generate_entity(data, &char_id, sprite_boxes, img_result, populated_jabs),
         &if crate::kept::on() { Default::default() } else { entity_gen::turned_throws(data) });
     fs::write(entities_dir.join(&char_entity_filename), &char_entity_json)?;
+    if let Some(root) = crate::kept::order().0 { crate::kept::note(&entities_dir.join(&char_entity_filename), root, true); }
     let _ = entity_gen::take_dropped_animations();
 
     // Generate .meta sidecar files for each sprite PNG. Image GUIDs are
@@ -362,6 +363,7 @@ pub fn generate(output_dir: &Path, char_name: &str, char_pascal: &str, data: &Ch
             log::warn!("Effect '{}' has no extractable images ({} frames) — renders blank in the editor (no vector/bitmap content found to rasterize)", effect.name, effect.frame_count);
         }
         note_entity_written(&entities_dir.join(&filename));
+        if !imported.iter().any(|(e, _)| e.name == effect.name) { crate::kept::note(&entities_dir.join(&filename), effect.sprite_id, false); }
         fs::write(entities_dir.join(&filename), entity_json)?;
         let anim_names = entity_gen::effect_animation_names(effect);
         log::info!(
@@ -442,7 +444,7 @@ pub fn generate(output_dir: &Path, char_name: &str, char_pascal: &str, data: &Ch
             Some(_) => char_dir.join(format!("library/audio/{}", char_id)),
             None    => char_dir.join("library/audio"),
         };
-        generate_sound_entries(&audio_dir, char_name, sounds)?;
+        generate_sound_entries(&audio_dir, char_name, &crate::sound_extractor::file_names(vec![], crate::sound_extractor::names_of(sounds)))?;
         log::info!("Generated sound entries for {} sounds", sounds.len());
     }
 
@@ -1438,18 +1440,14 @@ pub fn generate_manifest_meta_pub(guid: &str) -> String {
 pub fn generate_sound_entries(
     audio_dir: &Path,
     char_name: &str,
-    sounds: &[crate::sound_extractor::SoundEntry],
+    sounds: &[(String, String)],
 ) -> Result<()> {
     fs::create_dir_all(audio_dir)?;
 
-    for s in sounds {
-        let safe_name: String = s.name.chars()
-            .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
-            .collect();
-        let wav_path = audio_dir.join(format!("{}.wav", safe_name));
-        if !wav_path.exists() { continue; }
+    for (safe_name, file) in sounds {
+        if !audio_dir.join(format!("{file}.wav")).exists() { continue; }
 
-        // content id = filename sans .wav — referenced from CharacterStats
+        // content id = the sound's own name — referenced from CharacterStats
         // voice arrays and from AudioClip.play(self.getResource().getContent(<id>))
         let guid = det_uuid(&format!("{}::sound_meta_{}", char_name, safe_name));
         let meta = serde_json::json!({
@@ -1462,7 +1460,7 @@ pub fn generate_sound_entries(
             "version": 1
         });
         fs::write(
-            audio_dir.join(format!("{}.wav.meta", safe_name)),
+            audio_dir.join(format!("{file}.wav.meta")),
             serde_json::to_string_pretty(&meta)?,
         )?;
     }
@@ -3746,6 +3744,8 @@ fn import_shared_effects(
     }
     log::info!("{} of {asked} effects {char_pascal} names came from another package", out.len());
     if !want.is_empty() {
+        // (a project kept in SSF2's format still asks for them by name)
+        if !crate::kept::on() { want.iter().for_each(|w| crate::shared_packages::note_missing(Some(w))); }
         log::warn!("effects {char_name} names that no package defines: {}",
             want.iter().cloned().collect::<Vec<_>>().join(", "));
     }

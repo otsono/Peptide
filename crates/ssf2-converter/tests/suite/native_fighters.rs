@@ -4,6 +4,7 @@
 
 use crate::common::{self, Project};
 use crate::crafty;
+use test_content::Fighter;
 
 /// what the port says it left out, of the fighter and of what it fires
 pub fn gaps(p: &Project, id: &str) -> Vec<String> {
@@ -143,4 +144,41 @@ fn what_cannot_be_written_is_said() {
     assert_eq!(gaps(&p, "crafty"), ["not ported: calls frobnicate, which has no row in native_calls.jsonc"]);
     let jab = frames(&p, "crafty/library/entities/Crafty.entity", "jab1");
     assert_eq!(jab[0], (0, "// (not ported: calls frobnicate, which has no row in native_calls.jsonc)\nself.setYSpeed(-1.3);".to_string()));
+    assert_eq!(p.summary.left_out, ["calls frobnicate, which Fraymakers has nothing for"]);
+    assert!(crafty::crafty().summary.left_out.is_empty());
+    // a state no fighter here has, a call that does nothing here, and an effect no file has (which is named as missing)
+    let p = Project::convert(&[("crafty", &crafty::package("self.setState(CState.DEAD);\nself.setFinalMeter(0);\nself.attachEffect(\"nobody_spark\");"))], |_| {});
+    let (state, meter) = ("puts itself in its DEAD state, which this engine's fighters have none of", "setFinalMeter: a final smash meter set by code");
+    assert_eq!(gaps(&p, "crafty"), [state, meter, "the effect nobody_spark it shows, which has no art here"]);
+    assert_eq!(p.summary.left_out, [state.replace("this engine's", "Fraymakers'").as_str(), meter]);
+    assert!(p.summary.missing.borrowed.iter().any(|b| b == "nobody_spark"), "{:?}", p.summary.missing);
+}
+
+/// a report's gaps are said once each, with where or in how many places, but for what is named as missing
+#[test]
+fn equal_gaps_are_said_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let said = |report: serde_json::Value| {
+        std::fs::write(dir.path().join("port_report.json"), report.to_string()).unwrap();
+        ssf2_converter::convert::left_out(dir.path(), &ssf2_converter::Missing { borrowed: vec!["boom".into()], ..Default::default() })
+    };
+    let jump = "not ported: calls leap, which has no row in native_calls.jsonc";
+    assert_eq!(said(serde_json::json!({ "gaps": [jump, "the sound boom it plays: no package carries it"], "projectile_gaps": { "ball": [jump], "dart": ["reads its box's zap, which this engine keeps none of"] },
+        "projectiles": ["ball", "dart"], "unplaced": ["glow"], "items_without_own_code": { "bat": "no class" } })),
+        ["calls leap, which Fraymakers has nothing for (in 2 places)", "reads its box's zap, which Fraymakers keeps none of (dart)", "its own code is not written: no class (bat)"]);
+    // (a stage's: an object that is not written says why itself)
+    assert_eq!(said(serde_json::json!({ "gaps": ["its object crab is not written (its gaps say why)"], "objects": { "crab": { "gaps": ["not written: it has no clip"] } }, "projectiles": { "claw": { "gaps": [] } } })),
+        ["not written: it has no clip (crab)"]);
+    assert!(said(serde_json::json!({ "gaps": [] })).is_empty());
+}
+
+/// an effect whose clip has nothing in it to draw is warned of
+#[test]
+fn an_effect_that_shows_nothing_is_said() {
+    let hero = Fighter::hero().edit(|f| f.of("a").code.push((3, "self.attachEffect(\"hero_smoke\");\nself.attachEffect(\"hero_spark\");".into())));
+    let package = test_content::fighters_with(&[hero], |parts, _| {
+        for f in &mut parts.clips.iter_mut().find(|c| c.class.as_deref() == Some("hero_smoke")).unwrap().frames { f.clear(); }
+    });
+    let warnings = Project::convert(&[("hero", &package)], |_| {}).summary.warnings;
+    assert!(warnings.iter().any(|w| w == "hero: nothing could be drawn from the clips of its effects hero_smoke, so they show nothing"), "{warnings:?}");
 }

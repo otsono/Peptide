@@ -136,5 +136,22 @@
     { "ssf2": "trailEffectRotate",   "where": "whether the trail is aimed along the heading, in the projectile's update" },
     { "ssf2": "controlDirection",   "where": "owner aims the projectile with the stick in its update" },
     { "ssf2": "calcAngle",          "where": "whether owner-aim eases toward the stick or snaps, in the projectile's update" }
+  ],
+
+  // Keys with no row above that leave no gap when a projectile or an item states them. Any other is
+  // said in the object's gaps.
+  "unsaid": [
+    // which class and clip it is
+    "classAPI", "linkage_id", "statsName",
+    // its launch and its offset, as the source also spells them
+    "xSpeed", "x_speed", "ySpeed", "y_speed", "xOffset", "x_offset", "yOffset", "y_offset",
+    // the rate its boxes hit again at, and whether they can be turned back or absorbed
+    "refreshRate", "canBeReversed", "canBeAbsorbed",
+    // every projectile takes its owner's costume
+    "inheritPalette",
+    // no fighter here pockets one
+    "canBePocketed",
+    // what the item handler reads (runtime/native/item.hx)
+    "tossSpeed", "canPickup", "slideDecay", "max_ySpeed"
   ]
 }

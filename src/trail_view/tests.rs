@@ -91,7 +91,66 @@ fn a_file_put_in_the_library_by_hand_can_be_given_its_meta() {
     assert_eq!((meta["id"].as_str(), meta["export"].as_bool()), (Some("hop"), Some(true)));
     assert!(meta["guid"].as_str().is_some_and(|g| g != "g1"));
     assert!(library_op(&project, &json!({ "op": "meta", "path": "library/audio/hop.wav" })).is_err());
+    // one whose .meta gives it no id and keeps it out of the package is set right, and keeps its guid
+    std::fs::write(dir.join("library/audio/hop.wav.meta"), r#"{"id":"","guid":"g2","export":false,"tags":["mine"]}"#).unwrap();
+    let fix = crate::project_check::check(&project).into_iter().find(|p| p.file == "library/audio/hop.wav").unwrap().fix.unwrap();
+    library_op(&project, &fix).unwrap();
+    let meta: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("library/audio/hop.wav.meta")).unwrap()).unwrap();
+    assert_eq!(meta, json!({ "id": "hop", "guid": "g2", "export": true, "tags": ["mine"] }));
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_first_sound_or_script_of_its_kind_can_be_used_and_what_stays_out_is_said() {
+    let (root, project) = scratch_project("first");
+    let _ = std::fs::remove_dir_all(root.join("library/audio"));
+    let from = root.join("from");
+    std::fs::create_dir_all(from.join("frames")).unwrap();
+    for f in ["jump.wav", "chime.ogg", "song.flac"] { std::fs::write(from.join(f), b"x").unwrap(); }
+    let import = |names: &[&str]| library_op(&project, &json!({ "op": "import", "into": "library", "files": names.iter().map(|n| from.join(n).display().to_string()).collect::<Vec<_>>() }));
+    let meta = |rel: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(root.join(format!("{rel}.meta"))).unwrap()).unwrap() };
+    // no sound to go by: it still has an id and is exported
+    assert_eq!(import(&["jump.wav"]).unwrap(), "brought in 1 file");
+    assert_eq!((meta("library/audio/jump.wav")["id"].as_str(), meta("library/audio/jump.wav")["export"].as_bool()), (Some("jump"), Some(true)));
+    // sounds are one kind: an .ogg is written as the .wav beside it is
+    let mut near = meta("library/audio/jump.wav");
+    near["tags"] = json!(["loud"]);
+    near["export"] = json!(false);
+    std::fs::write(root.join("library/audio/jump.wav.meta"), near.to_string()).unwrap();
+    assert_eq!(import(&["chime.ogg", "frames", "song.flac"]).unwrap(), "brought in 1 file; not brought in: frames (a folder), song.flac (not a kind of file a project uses)");
+    let chime = meta("library/audio/chime.ogg");
+    assert_eq!((chime["id"].as_str(), chime["export"].as_bool(), &chime["tags"]), (Some("chime"), Some(true), &json!(["loud"])));
+    assert!(import(&["song.flac"]).unwrap_err().contains("song.flac") && !root.join("library/song.flac").exists());
+    // (nor is there a script to go by)
+    library_op(&project, &json!({ "op": "new", "path": "library/scripts/Script.hx" })).unwrap();
+    assert_eq!((meta("library/scripts/Script.hx")["id"].as_str(), meta("library/scripts/Script.hx")["export"].as_bool()), (Some("Script"), Some(true)));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// a file is used where a frame's code or a script asks for it by its id, and a folder where any file in it is
+#[test]
+fn what_uses_a_sound_or_a_folder_is_counted() {
+    let (root, project) = scratch_project("used");
+    let put = |rel: &str, text: &str| { let p = root.join(rel); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, text).unwrap(); };
+    for (file, id, guid) in [("audio/hit.wav", "hit", "g-hit"), ("audio/hop.wav", "hop", "g-hop"), ("sprites/spark/a.png", "", "g-a"), ("sprites/spark/b.png", "", "g-b")] {
+        put(&format!("library/{file}"), "x");
+        put(&format!("library/{file}.meta"), &json!({ "id": id, "guid": guid }).to_string());
+    }
+    put("library/entities/fx.entity", &json!({ "id": "fx", "guid": "g-fx", "animations": [], "layers": [], "symbols": [{ "$id": "s", "type": "IMAGE", "imageAsset": "g-a" }, { "$id": "t", "type": "IMAGE", "imageAsset": "g-b" }],
+        "keyframes": [{ "$id": "k", "code": "AudioClip.play(self.getResource().getContent(\"hit\"));\nself.playSound('hit');" }] }).to_string());
+    put("library/scripts/Own.hx", "AudioClip.play(self.getResource().getContent('hit'));");
+    let used = |rel: &str| file_references(&project, rel).unwrap();
+    assert_eq!((used("library/audio/hit.wav"), used("library/audio/hop.wav")), (3, 0));
+    assert_eq!((used("library/sprites/spark/a.png"), used("library/sprites/spark"), used("library/audio")), (1, 2, 3));
+    // (what the page reads every script from: the files, and the ones on frames with where they are)
+    put("library/entities/fx.entity", &json!({ "id": "fx", "animations": [{ "name": "pop", "layers": ["l", "m"] }], "symbols": [],
+        "layers": [{ "$id": "l", "type": "FRAME_SCRIPT", "keyframes": ["j", "k"] }, { "$id": "m", "type": "FRAME_SCRIPT", "language": "as3", "keyframes": ["k"] }],
+        "keyframes": [{ "$id": "j", "length": 4, "code": "" }, { "$id": "k", "length": 1, "code": "a();" }] }).to_string());
+    let all: Value = serde_json::from_str(&scripts_json(&project).unwrap()).unwrap();
+    let scripts = all["scripts"].as_array().unwrap();
+    assert!(scripts.iter().any(|s| s["file"] == "library/scripts/Own.hx" && s["at"].is_null()));
+    assert_eq!(scripts.iter().filter(|s| s["file"] == "library/entities/fx.entity").collect::<Vec<_>>(), [&json!({ "file": "library/entities/fx.entity", "at": "pop, frame 5", "code": "a();" })]);
+    std::fs::remove_dir_all(&root).ok();
 }
 
 #[test]
@@ -204,10 +263,180 @@ fn what_is_kept_by_an_animations_name_follows_it() {
     assert!(copied.contains("\tjab2: { hitbox0: { damage: 3 } },\n\tjab3: { hitbox0: { damage: 3 } },\n\t\"dash\""));
     let last = keyed_field(stats, "duplicate", "dash", "roll").unwrap();
     assert!(last.contains("\t\"dash\": { },\n\t\"roll\": { }\n}"));
+    // a comment after the last one is not its own: a copy leaves it, and so does a delete
+    let noted = "{\n\tjab: { a: 1 } // last\n\t/* unused: { a: 2 } */\n}\n";
+    assert_eq!(keyed_field(noted, "duplicate", "jab", "poke").unwrap(), "{\n\tjab: { a: 1 },\n\tpoke: { a: 1 } // last\n\t/* unused: { a: 2 } */\n}\n");
+    assert!(keyed_field(noted, "delete", "jab", "").unwrap().contains("unused: { a: 2 }"));
+    assert_eq!(field_added("{ fly: { a: 1 } }", "jab", ": { a: 3 }").unwrap().replace(char::is_whitespace, ""), "{fly:{a:1},jab:{a:3}}");
+    assert_eq!(field_added("// none yet\n{\n\t// here\n}\n", "up tilt", ": { a: 3 }").unwrap(), "// none yet\n{\n\t\"up tilt\": { a: 3 }\n\t// here\n}\n");
+    assert!(field_added("var light = { a: 1 };\n{\n}\n", "jab", ": { a: 3 }").is_none() && field_added("// nothing", "jab", ": {}").is_none());
     assert_eq!(keyed_field(stats, "delete", "jab2", "").unwrap(), stats.replace("\n\tjab2: { hitbox0: { damage: 3 } },", ""));
     assert_eq!(keyed_field(stats, "delete", "dash", "").unwrap(), stats.replace(",\n\t\"dash\": { }", ""));
     let list = "exports.trails = [ { move: \"jab1\", mode: A }, { move:'jab1' }, { move: \"jab12\" }, { remove: \"jab1\" } ];";
     assert_eq!(trail_moves_renamed(list, "jab1", "poke"), "exports.trails = [ { move: \"poke\", mode: A }, { move:'poke' }, { move: \"jab12\" }, { remove: \"jab1\" } ];");
+}
+
+/// a fighter and a projectile, each with stats scripts, and an effect that has none
+fn two_with_stats(name: &str) -> (PathBuf, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("peptide-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("library/entities")).unwrap();
+    std::fs::create_dir_all(dir.join("library/scripts")).unwrap();
+    let write = |rel: &str, text: &str| std::fs::write(dir.join("library").join(rel), text).unwrap();
+    let mut content = Vec::new();
+    for (id, hit, anim) in [("hero", "{\n\tjab: {\n\t\thitbox0: { damage: 4 } // a poke\n\t},\n\t\"up tilt\": { hitbox0: { damage: 6 } }\n}\n", "{\n\tjab: { endType: 1 },\n\tidle: { endType: 2 }\n}\n"), ("shot", "{\n}\n", "{\n\tidle: { endType: 3 } // last\n}\n")] {
+        for (role, text) in [("Stats", format!("{{ spriteContent: self.getResource().getContent(\"{id}\") }}")), ("HitboxStats", hit.to_string()), ("AnimationStats", anim.to_string())] {
+            write(&format!("scripts/{id}{role}.hx"), &text);
+            write(&format!("scripts/{id}{role}.hx.meta"), &format!(r#"{{"guid":"{id}{role}","id":"{id}{role}","language":"hscript"}}"#));
+        }
+        content.push(json!({ "id": id, "type": "projectile", "objectStatsId": format!("{id}Stats"), "hitboxStatsId": format!("{id}HitboxStats"), "animationStatsId": format!("{id}AnimationStats") }));
+    }
+    write("manifest.json", &json!({ "resourceId": "hero", "content": content }).to_string());
+    let image = |id: &str, keys: &[&str]| json!({ "$id": id, "keyframes": keys, "name": "Image", "type": "IMAGE" });
+    let key = |id: &str, symbol: &str| json!({ "$id": id, "length": 2, "symbol": symbol, "type": "IMAGE" });
+    let anim = |id: &str, name: &str, layers: &[&str]| json!({ "$id": id, "name": name, "layers": layers, "pluginMetadata": {} });
+    let palette = json!({ "paletteCollection": "colors", "paletteMap": "base" });
+    let hero = json!({ "id": "hero", "guid": "hero-guid", "export": true, "paletteMap": palette, "tags": [], "pluginMetadata": { "p": { "objectType": "CHARACTER" } },
+        "animations": [anim("a1", "idle", &["l1"]), anim("a2", "jab", &["l2", "l3"]), anim("a3", "up tilt", &["l4"])],
+        "layers": [image("l1", &["k1"]), image("l2", &["k2", "k3"]), json!({ "$id": "l3", "keyframes": ["k4"], "name": "Scripts", "type": "FRAME_SCRIPT" }), image("l4", &["k5"])],
+        "keyframes": [key("k1", "s1"), key("k2", "s2"), key("k3", "s2"), json!({ "$id": "k4", "length": 4, "code": "self.pause();", "type": "FRAME_SCRIPT" }), key("k5", "s1")],
+        "symbols": [{ "$id": "s1", "imageAsset": "pic1", "x": 1 }, { "$id": "s2", "imageAsset": "pic2", "x": 2 }] });
+    let shot = json!({ "id": "shot", "guid": "shot-guid", "export": true, "paletteMap": palette, "tags": [], "pluginMetadata": { "p": { "objectType": "PROJECTILE" } },
+        "animations": [anim("b1", "idle", &[])], "layers": [], "keyframes": [], "symbols": [] });
+    let art = json!({ "id": "art", "guid": "art-guid", "export": true, "paletteMap": { "paletteCollection": null, "paletteMap": null }, "tags": [], "pluginMetadata": { "p": { "objectType": "VFX" } }, "animations": [], "layers": [], "keyframes": [], "symbols": [] });
+    for (file, e) in [("Hero", hero), ("Shot", shot), ("Art", art)] { write(&format!("entities/{file}.entity"), &serde_json::to_string_pretty(&e).unwrap()); }
+    let project = dir.join("hero.fraytools");
+    std::fs::write(&project, "{}").unwrap();
+    (dir, project)
+}
+
+/// what an animation shows, with no ids: each layer's name and kind, and its keyframes with the symbol each shows
+fn shown_by(entity: &Value, name: &str) -> Value {
+    let one = |list: &str, id: &Value| entity[list].as_array().unwrap().iter().find(|x| x["$id"] == *id).cloned().unwrap_or(Value::Null);
+    let anim = entity["animations"].as_array().unwrap().iter().find(|a| a["name"] == name).unwrap_or_else(|| panic!("no {name}"));
+    anim["layers"].as_array().unwrap().iter().map(|l| {
+        let l = one("layers", l);
+        assert!(l.is_object(), "{name} names a layer the entity has");
+        json!([l["name"], l["type"], l["keyframes"].as_array().unwrap().iter().map(|k| {
+            let k = one("keyframes", k);
+            let mut s = if k["symbol"].is_string() { one("symbols", &k["symbol"]) } else { Value::Null };
+            if let Some(o) = s.as_object_mut() { o.remove("$id"); }
+            json!([k["length"], k["code"], s])
+        }).collect::<Vec<_>>()])
+    }).collect()
+}
+
+#[test]
+fn animations_go_from_one_entity_to_another() {
+    let (dir, project) = two_with_stats("across");
+    let entity = |file: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(dir.join(format!("library/entities/{file}.entity"))).unwrap()).unwrap() };
+    let script = |file: &str| std::fs::read_to_string(dir.join(format!("library/scripts/{file}.hx"))).unwrap();
+    let files = || { let mut all = Vec::new(); every_file(&dir.join("library"), &mut all); all.into_iter().map(|p| (p.clone(), std::fs::read(p).unwrap())).collect::<BTreeMap<_, _>>() };
+    let names = |e: &Value| e["animations"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let count = |e: &Value| ["layers", "keyframes", "symbols"].map(|l| e[l].as_array().unwrap().len());
+    let (hero, before) = (entity("Hero"), files());
+
+    // copied: the first entity is not touched, and one whose name is taken gets another
+    let said = library_op(&project, &json!({ "op": "animations", "entity": "Hero", "names": ["idle", "jab"], "into": "Shot" })).unwrap();
+    assert!(said.contains("copied 2 animations to Shot") && said.contains("idle as idle_copy") && !said.contains("palette") && !said.contains("stayed"), "{said}");
+    let shot = entity("Shot");
+    assert_eq!((entity("Hero"), names(&shot)), (hero.clone(), vec!["idle".to_string(), "idle_copy".into(), "jab".into()]));
+    assert_eq!((shown_by(&shot, "idle_copy"), shown_by(&shot, "jab")), (shown_by(&hero, "idle"), shown_by(&hero, "jab")));
+    // (two frames of the jab show one symbol, and so do its copy's)
+    assert_eq!(count(&shot), [3, 4, 2]);
+    let theirs = serde_json::to_string(&hero).unwrap();
+    for list in ["animations", "layers", "keyframes", "symbols"] { for x in shot[list].as_array().unwrap() { assert!(!theirs.contains(&format!("{}", x["$id"])), "an id of the first entity's in the second: {x}"); } }
+    // its stats came too, under the names the copies have there
+    assert_eq!(script("shotHitboxStats"), "{\n\tjab: {\n\t\thitbox0: { damage: 4 } // a poke\n\t}\n}\n");
+    assert_eq!(script("shotAnimationStats"), "{\n\tidle: { endType: 3 },\n\tidle_copy: { endType: 2 },\n\tjab: { endType: 1 } // last\n}\n");
+    assert_eq!(script("heroHitboxStats").as_bytes(), before[&dir.join("library/scripts/heroHitboxStats.hx")]);
+
+    // one undo takes all of it back
+    let trash = super::staged::trash_list(&dir);
+    library_op(&project, &json!({ "op": "undo", "stamp": trash[0]["stamp"] })).unwrap();
+    assert_eq!(files(), before);
+
+    // moved: gone from the first with what only it used, and its stats with it (the picture idle shares stays)
+    let said = library_op(&project, &json!({ "op": "animations", "entity": "Hero", "names": ["jab", "up tilt"], "into": "Shot", "move": true })).unwrap();
+    assert!(said.contains("moved 2 animations to Shot"), "{said}");
+    let (left, shot) = (entity("Hero"), entity("Shot"));
+    assert_eq!((names(&left), count(&left), shown_by(&left, "idle")), (vec!["idle".to_string()], [1, 1, 1], shown_by(&hero, "idle")));
+    assert_eq!((shown_by(&shot, "jab"), shown_by(&shot, "up tilt")), (shown_by(&hero, "jab"), shown_by(&hero, "up tilt")));
+    assert_eq!((script("heroHitboxStats").replace(char::is_whitespace, ""), script("heroAnimationStats")), ("{}".to_string(), "{\n\tidle: { endType: 2 }\n}\n".to_string()));
+    assert_eq!(script("shotHitboxStats"), "{\n\tjab: {\n\t\thitbox0: { damage: 4 } // a poke\n\t},\n\t\"up tilt\": { hitbox0: { damage: 6 } }\n}\n");
+    library_op(&project, &json!({ "op": "undo", "stamp": super::staged::trash_list(&dir)[0]["stamp"] })).unwrap();
+    assert_eq!(files(), before);
+
+    // to a new entity: art alone, in the first one's colors. it has no stats, so the ones there are stay where they are
+    let said = library_op(&project, &json!({ "op": "animations", "entity": "Hero", "names": ["jab"], "make": "library/entities/fx/Slash.entity", "move": true })).unwrap();
+    assert!(said.contains("moved jab to Slash") && said.contains("hitbox stats and animation stats stayed with Hero"), "{said}");
+    let made = entity("fx/Slash");
+    assert!(made["id"] == "Slash" && made["guid"] != hero["guid"] && made["paletteMap"] == hero["paletteMap"] && made["pluginMetadata"]["p"]["objectType"] == "VFX", "{made}");
+    assert_eq!((names(&made), shown_by(&made, "jab"), names(&entity("Hero"))), (vec!["jab".to_string()], shown_by(&hero, "jab"), vec!["idle".to_string(), "up tilt".into()]));
+    assert_eq!((script("heroHitboxStats").as_bytes(), std::fs::read(dir.join("library/manifest.json")).unwrap()), (&before[&dir.join("library/scripts/heroHitboxStats.hx")][..], before[&dir.join("library/manifest.json")].clone()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn animations_pasted_where_they_are_or_cannot_go() {
+    let (dir, project) = two_with_stats("across-refused");
+    let op = |more: Value| { let mut o = json!({ "op": "animations", "entity": "Hero", "names": ["jab"] }); for (k, v) in more.as_object().unwrap() { o[k] = v.clone(); } library_op(&project, &o) };
+    // into its own entity a copy is one more, under a name of its own, stats and all; there is nowhere to move it
+    op(json!({ "into": "Hero" })).unwrap();
+    op(json!({ "into": "Hero" })).unwrap();
+    let hero: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("library/entities/Hero.entity")).unwrap()).unwrap();
+    assert_eq!(hero["animations"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect::<Vec<_>>(), ["idle", "jab", "up tilt", "jab_copy", "jab_copy2"]);
+    assert_eq!((shown_by(&hero, "jab_copy2"), std::fs::read_to_string(dir.join("library/scripts/heroHitboxStats.hx")).unwrap().matches("damage: 4").count()), (shown_by(&hero, "jab"), 3));
+    // another palette is said
+    assert!(op(json!({ "into": "Art" })).unwrap().contains("Art uses another palette"));
+    let was = std::fs::read(dir.join("library/entities/Hero.entity")).unwrap();
+    for (more, why) in [(json!({ "into": "Hero", "move": true }), "already"), (json!({ "into": "Nobody" }), "no entity"), (json!({ "into": "Shot", "names": ["jab", "nope"], "move": true }), "nope"), (json!({ "into": "Shot", "names": [] }), "picked"),
+        (json!({ "make": "library/entities/Shot.entity" }), "already there"), (json!({ "make": "library/entities/Shot.hx" }), ".entity"), (json!({ "make": "../Out.entity" }), "")] {
+        let said = op(more.clone()).unwrap_err();
+        assert!(said.contains(why), "{more}: {said}");
+    }
+    assert_eq!(std::fs::read(dir.join("library/entities/Hero.entity")).unwrap(), was);
+    // a script two entities read keeps what a move would take from it
+    let manifest = std::fs::read_to_string(dir.join("library/manifest.json")).unwrap();
+    std::fs::write(dir.join("library/manifest.json"), manifest.replace("shotHitboxStats", "heroHitboxStats")).unwrap();
+    let hits = std::fs::read(dir.join("library/scripts/heroHitboxStats.hx")).unwrap();
+    op(json!({ "into": "Shot", "move": true })).unwrap();
+    assert_eq!(std::fs::read(dir.join("library/scripts/heroHitboxStats.hx")).unwrap(), hits);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stats_already_under_a_name_are_kept() {
+    let (dir, project) = two_with_stats("kept-stats");
+    let script = |file: &str| std::fs::read_to_string(dir.join(format!("library/scripts/{file}.hx"))).unwrap();
+    let put = |file: &str, text: &str| std::fs::write(dir.join(format!("library/scripts/{file}.hx")), text).unwrap();
+    let op = |entity: &str, what: &str, name: &str, to: &str| library_op(&project, &json!({ "op": "animation", "entity": entity, "do": what, "name": name, "to": to })).unwrap();
+    // an entry of the new name stays as it is, and so does the one it would have come from
+    let hits = "{\n\tjab: { hitbox0: { damage: 4 } },\n\tpoke: { hitbox0: { damage: 9 } }\n}\n";
+    put("heroHitboxStats", hits);
+    for what in ["duplicate", "rename"] {
+        let said = op("Hero", what, "jab", "poke");
+        assert!(said.contains("heroHitboxStats.hx already has poke, which was kept"), "{said}");
+        assert_eq!(script("heroHitboxStats"), hits);
+        library_op(&project, &json!({ "op": "undo", "stamp": super::staged::trash_list(&dir)[0]["stamp"] })).unwrap();
+    }
+    put("shotHitboxStats", "{\n\tjab: { hitbox0: { damage: 1 } }\n}\n");
+    let said = library_op(&project, &json!({ "op": "animations", "entity": "Hero", "names": ["jab"], "into": "Shot" })).unwrap();
+    assert!(said.contains("Shot kept its own stats for jab") && !said.contains("stayed with"), "{said}");
+    assert_eq!(script("shotHitboxStats"), "{\n\tjab: { hitbox0: { damage: 1 } }\n}\n");
+    // a name that is no plain word is quoted, in an entry that was not
+    op("Hero", "duplicate", "idle", "idle two");
+    assert!(script("heroAnimationStats").contains("\"idle two\": { endType: 2 }"), "{}", script("heroAnimationStats"));
+    // a new animation has an entry in the animation stats, and none in the hit boxes'
+    op("Hero", "new", "pose", "");
+    assert!(script("heroAnimationStats").contains("pose: {}") && !script("heroHitboxStats").contains("pose"));
+    // in a script another entity reads, a renamed one's entry is kept for that one, and a deleted one's stays
+    let manifest = std::fs::read_to_string(dir.join("library/manifest.json")).unwrap();
+    std::fs::write(dir.join("library/manifest.json"), manifest.replace("shotAnimationStats", "heroAnimationStats")).unwrap();
+    op("Hero", "rename", "idle", "rest");
+    op("Hero", "delete", "pose", "");
+    assert!(["idle: {", "rest: {", "pose: {"].iter().all(|k| script("heroAnimationStats").contains(k)), "{}", script("heroAnimationStats"));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -223,6 +452,14 @@ fn animations_are_made_copied_renamed_and_deleted() {
     let key = e["keyframes"].as_array().unwrap().iter().find(|k| k["$id"] == layer["keyframes"][0]).unwrap();
     assert!(key["$id"] != "k" && key["symbol"] != "s" && key["length"] == 4);
     assert_eq!(e["symbols"].as_array().unwrap().iter().find(|s| s["$id"] == key["symbol"]).unwrap()["x"], 3);
+    // (and what its layers say of each other is said of the copies)
+    let mut masked = json!({ "animations": [{ "$id": "a", "name": "idle", "layers": ["l", "m"] }], "keyframes": [], "symbols": [],
+        "layers": [{ "$id": "l", "keyframes": [], "pluginMetadata": { "p": { "maskedBy": "m", "shadowLayerIds": ["m", "elsewhere"] } } }, { "$id": "m", "keyframes": [] }] });
+    animation_op(&mut masked, &json!({ "do": "duplicate", "name": "idle", "to": "walk" })).unwrap();
+    let ids = masked["animations"][1]["layers"].clone();
+    let copy = masked["layers"].as_array().unwrap().iter().find(|l| l["$id"] == ids[0]).unwrap();
+    assert_eq!(copy["pluginMetadata"]["p"], json!({ "maskedBy": ids[1], "shadowLayerIds": [ids[1], "elsewhere"] }));
+    assert!(masked["layers"].as_array().unwrap().iter().any(|l| l["$id"] == ids[1]) && masked["layers"][0]["pluginMetadata"]["p"]["maskedBy"] == "m");
     assert!(animation_op(&mut e, &json!({ "do": "rename", "name": "walk", "to": "idle" })).is_err());
     animation_op(&mut e, &json!({ "do": "rename", "name": "walk", "to": "run" })).unwrap();
     animation_op(&mut e, &json!({ "do": "new", "name": "jump" })).unwrap();
@@ -451,6 +688,68 @@ fn a_new_line_segment_is_written_as_a_structure_with_its_points() {
     assert_eq!(after["layers"][0]["pluginMetadata"]["com.fraymakers.FraymakersMetadata"]["lineSegmentType"], "LINE_SEGMENT_STRUCTURE");
     assert_eq!(after["symbols"][0]["points"], json!([-60.0, -40.0, 60.0, -41.0]));
     assert_eq!(after["symbols"][0]["pluginMetadata"]["com.fraymakers.FraymakersMetadata"]["structureType"], "FLOOR");
+}
+
+#[test]
+fn what_a_shape_adds_keeps_its_own_tween_code_kind_and_number() {
+    const FM: &str = "com.fraymakers.FraymakersMetadata";
+    let step = |n: u64| json!({ (ssf2_converter::image_map::META): { "tweenStep": n } });
+    let layer = |id: &str, ty: &str, key: &str, meta: Value| json!({ "$id": id, "hidden": false, "keyframes": [key], "locked": false, "name": id, "pluginMetadata": meta, "type": ty });
+    let entity = json!({
+        "animations": [{ "$id": "a1", "layers": ["code", "said", "pics", "light", "in0", "in1", "hit0"], "name": "main", "pluginMetadata": {} }],
+        "keyframes": [
+            { "$id": "kc", "code": "a();\n", "length": 6, "pluginMetadata": {}, "type": "FRAME_SCRIPT" },
+            { "$id": "kn", "length": 6, "name": "was", "pluginMetadata": {}, "type": "LABEL" },
+            { "$id": "kp", "length": 6, "pluginMetadata": step(3), "symbol": null, "tweenType": "EASE_IN_QUAD", "tweened": true, "type": "IMAGE" },
+            { "$id": "kl", "length": 6, "pluginMetadata": {}, "symbol": null, "tweenType": "LINEAR", "tweened": false, "type": "POINT" },
+            { "$id": "k0", "length": 6, "pluginMetadata": {}, "symbol": null, "tweenType": "LINEAR", "tweened": false, "type": "POINT" },
+            { "$id": "k1", "length": 6, "pluginMetadata": {}, "symbol": null, "tweenType": "LINEAR", "tweened": false, "type": "POINT" },
+            { "$id": "kh", "length": 6, "pluginMetadata": {}, "symbol": null, "tweenType": "LINEAR", "tweened": false, "type": "COLLISION_BOX" }
+        ],
+        "layers": [
+            layer("code", "FRAME_SCRIPT", "kc", json!({})), layer("said", "LABEL", "kn", json!({})), layer("pics", "IMAGE", "kp", json!({})),
+            layer("light", "POINT", "kl", json!({ FM: { "index": 0, "pointType": "SHADOW_LIGHT_POINT", "shadowFadeEndRadius": 9.0, "shadowFadeStartRadius": 8.0, "shadowLayerIds": [] } })),
+            layer("in0", "POINT", "k0", json!({ FM: { "index": 0, "pointType": "ENTRANCE_POINT" } })),
+            layer("in1", "POINT", "k1", json!({ FM: { "index": 1, "pointType": "ENTRANCE_POINT" } })),
+            layer("hit0", "COLLISION_BOX", "kh", json!({ FM: { "collisionBoxType": "HIT_BOX", "index": 0 } }))
+        ],
+        "symbols": [], "version": 14
+    });
+    let mut text = serde_json::to_string_pretty(&entity).unwrap();
+    let one = |id: &str, ty: &str, kind: Value, index: Value| json!({ "id": id, "name": id, "type": ty, "kind": kind, "index": index, "keyframes": [{ "id": format!("k-{id}"), "length": 6, "symbol": null }] });
+    let kept = |id: &str, ty: &str, key: &str| json!({ "id": id, "name": id, "type": ty, "keyframes": [{ "id": key, "length": 6, "symbol": null }] });
+    sync_shape(&mut text, &json!({ "animation": "main", "layers": [
+        { "id": "code", "type": "FRAME_SCRIPT", "keyframes": [{ "id": "kc", "length": 6, "symbol": null, "code": "a();\nb(\"x\");\n" }] },
+        { "id": "said", "type": "LABEL", "keyframes": [{ "id": "kn", "length": 6, "symbol": null, "name": "now" }] },
+        { "id": "pics", "type": "IMAGE", "keyframes": [
+            { "id": "kp", "length": 2, "symbol": null },
+            { "id": "eased", "length": 2, "symbol": null, "tweened": true, "tweenType": "EASE_OUT_CUBIC", "pluginMetadata": step(2) },
+            { "id": "plain", "length": 2, "symbol": null, "tweened": false }] },
+        kept("light", "POINT", "kl"), kept("in0", "POINT", "k0"), kept("in1", "POINT", "k1"),
+        one("in2", "POINT", json!("ENTRANCE_POINT"), Value::Null),
+        // (one that asks for a number another has gets a free one)
+        one("in3", "POINT", json!("ENTRANCE_POINT"), json!(1)),
+        one("back", "POINT", json!("RESPAWN_POINT"), Value::Null),
+        one("hold", "POINT", json!("GRAB_HOLD_POINT"), Value::Null),
+        one("bare", "POINT", Value::Null, Value::Null),
+        kept("hit0", "COLLISION_BOX", "kh"),
+        // (a number the page gave one is its own, wherever it is in the order: stats are kept by it)
+        one("hit2", "COLLISION_BOX", json!("HIT_BOX"), json!(2)), one("hitnew", "COLLISION_BOX", json!("HIT_BOX"), Value::Null), one("hit1", "COLLISION_BOX", json!("HIT_BOX"), json!(1))
+    ] })).unwrap();
+    let after: Value = serde_json::from_str(&text).unwrap();
+    let by = |list: &str, id: &str| after[list].as_array().unwrap().iter().find(|v| v["$id"] == id).cloned().unwrap();
+    assert_eq!((by("keyframes", "kc")["code"].as_str(), by("keyframes", "kn")["name"].as_str()), (Some("a();\nb(\"x\");\n"), Some("now")));
+    let tween = |id: &str| { let k = by("keyframes", id); (k["tweenType"].as_str().unwrap().to_string(), k["tweened"].as_bool().unwrap(), k["pluginMetadata"].clone()) };
+    assert_eq!(tween("kp"), ("EASE_IN_QUAD".into(), true, step(3)));
+    assert_eq!(tween("eased"), ("EASE_OUT_CUBIC".into(), true, step(2)));
+    assert_eq!(tween("plain"), ("LINEAR".into(), false, json!({})));
+    let says = |id: &str| by("layers", id)["pluginMetadata"][FM].clone();
+    assert_eq!(says("in2"), json!({ "index": 2, "pointType": "ENTRANCE_POINT" }));
+    assert_eq!(says("in3"), json!({ "index": 3, "pointType": "ENTRANCE_POINT" }));
+    assert_eq!(says("back"), json!({ "index": 0, "pointType": "RESPAWN_POINT" }));
+    assert_eq!(says("hold"), json!({ "pointType": "GRAB_HOLD_POINT" }));
+    assert_eq!(by("layers", "bare")["pluginMetadata"], json!({}));
+    assert_eq!(["hit0", "hit1", "hit2", "hitnew"].map(|id| says(id)["index"].as_i64().unwrap()), [0, 1, 2, 3]);
 }
 
 const CONTROLLER: &str = r#"
