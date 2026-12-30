@@ -345,7 +345,7 @@ pub(super) fn set_field(text: &mut String, id: &str, key: &str, value: &str) -> 
 /// what a point layer of this kind says where the file has none to go by (the fade is a new stage's)
 fn plain_point(kind: &str) -> Value {
     match kind {
-        "ENTRANCE_POINT" | "RESPAWN_POINT" => json!({ "index": 0, "pointType": kind }),
+        "ENTRANCE_POINT" | "RESPAWN_POINT" | "CUSTOM_BOX_A" | "CUSTOM_BOX_B" | "CUSTOM_BOX_C" => json!({ "index": 0, "pointType": kind }),
         "SHADOW_LIGHT_POINT" => json!({ "index": 0, "pointType": kind, "shadowFadeEndRadius": 1400.0, "shadowFadeStartRadius": 1200.0, "shadowLayerIds": [] }),
         _ => json!({ "pointType": kind }),
     }

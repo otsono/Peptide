@@ -1199,7 +1199,8 @@ the home screen's corner. playing the project:
   deleted, a box or point put on a keyframe or taken off. the page changes its own copy at
   once and Save sends the animation's whole shape; `trail_view::sync_shape` puts in what is
   new (each new layer and keyframe written as one of its type already in the file is, with its own
-  tween, and a point with the fields its kind has; the point kinds offered are the format table's),
+  tween, and a point with the fields its kind has; the point kinds offered are the format table's, a stage's
+  own on a stage and the rest elsewhere, and the boxes go the same way: `edLayerMenu`),
   takes out what is gone, rewrites the lists that name them, and refuses to write an entity
   that names something that is not there.
   the library's own files change from the tree's menu: a new script or folder, a rename, files

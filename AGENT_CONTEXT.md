@@ -753,6 +753,9 @@ POINT keyframe:
 **known point types** (in `pluginMetadata.com.fraymakers.FraymakersMetadata.pointType`):
 - `GRAB_HOLD_POINT` -- where a grabbed opponent is positioned (from SSF2 `touchBox`).
 - `PIVOT_POINT` -- rotation pivot override.
+- `AUTOLINK_POINT` -- where a hit box with an autolink angle pulls to (layer name `autolinkpoint0`). without one
+  it is the hit box's center.
+- `CUSTOM_BOX_A`, `CUSTOM_BOX_B`, `CUSTOM_BOX_C` -- a point the code reads as a custom box, with an `index`.
 
 #### IMAGE layer
 

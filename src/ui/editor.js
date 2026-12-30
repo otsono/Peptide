@@ -72,9 +72,12 @@
   function edShaped(now){ edRebuild(now.move); TRAIL.sims={}; trailDraw(); peerSoon(); }
   function edLayerOf(now, id){ return (now.move.layers||[]).find(l=>l.id===id); }
   function edLayerAdd(type, kind){ if(TRAIL.over) return;
-    const now=trailNow(); if(!now||!now.move) return; edTouch(now); const n=now.move.layers.filter(l=>l.type===type&&(l.kind||null)===(kind||null)).length, flat=t=>String(t).toLowerCase().replace(/_/g, "");
-    const name=type==="COLLISION_BOX"?flat(kind||"box")+n:type==="IMAGE"?"Image "+n:type==="LABEL"?"Labels":type==="FRAME_SCRIPT"?"Scripts":type==="POINT"?flat(kind||"point")+n:type==="LINE_SEGMENT"?"Line "+n:"Body", plain=type==="LABEL"||type==="FRAME_SCRIPT";
-    const l={ id:edUid(), name:name, type:type, kind:kind||null, hidden:false, locked:false, language:type==="FRAME_SCRIPT"?edScriptLang():undefined, keyframes:[{ id:edUid(), start:0, length:Math.max(1, now.move.total||1), symbol:null, name:type==="LABEL"?"":null, code:type==="FRAME_SCRIPT"?"":null, tweened:plain?null:false }] };
+    const now=trailNow(); if(!now||!now.move) return; edTouch(now); const same=now.move.layers.filter(l=>l.type===type&&(l.kind||null)===(kind||null)), flat=t=>String(t).toLowerCase().replace(/_/g, "");
+    // (a box or a point has the first number free among those of its kind, in its name and as its index: the count is off once one is deleted)
+    const numbered=type==="COLLISION_BOX"||type==="POINT", called=i=>kind==="CAMERA_ANCHOR_BOX"?"Camera Anchor Box "+i:flat(kind||(type==="POINT"?"point":"box"))+i; let n=same.length;
+    if(numbered){ n=0; while(same.some(l=>l.index===n||l.name===called(n))) n++; }
+    const name=numbered?called(n):type==="IMAGE"?"Image "+n:type==="LABEL"?"Labels":type==="FRAME_SCRIPT"?"Scripts":type==="LINE_SEGMENT"?"Line "+n:"Body", plain=type==="LABEL"||type==="FRAME_SCRIPT";
+    const l={ id:edUid(), name:name, type:type, kind:kind||null, index:numbered?n:undefined, hidden:false, locked:false, language:type==="FRAME_SCRIPT"?edScriptLang():undefined, keyframes:[{ id:edUid(), start:0, length:Math.max(1, now.move.total||1), symbol:null, name:type==="LABEL"?"":null, code:type==="FRAME_SCRIPT"?"":null, tweened:plain?null:false }] };
     now.move.layers.push(l); ED.sel={ kind:"layer", id:l.id }; edShaped(now);
   }
   // a layer deleted from its menu or with Delete: asked first, as the layer goes with every keyframe on it
@@ -505,15 +508,18 @@
       ED.sel={ kind:"layer", id:l.id }; trailVars(); trailLanes(); trailStage(); histMark(); };
     im.src=f.url;
   }
-  const ED_BOXES=["HIT_BOX","HURT_BOX","GRAB_BOX","LEDGE_GRAB_BOX","REFLECT_BOX","CUSTOM_BOX_A","CUSTOM_BOX_B","CUSTOM_BOX_C","NONE"];
-  function edLayerMenu(at){         // the kinds of layer an animation can have
+  const ED_BOXES=["HIT_BOX","HURT_BOX","GRAB_BOX","LEDGE_GRAB_BOX","REFLECT_BOX","ABSORB_BOX","COUNTER_BOX","CUSTOM_BOX_A","CUSTOM_BOX_B","CUSTOM_BOX_C","NONE"];
+  const ED_STAGE_BOXES=["CAMERA_BOX","CAMERA_ANCHOR_BOX","DEATH_BOX","NONE"], ED_STAGE_POINTS=["ENTRANCE_POINT","RESPAWN_POINT","SHADOW_LIGHT_POINT"], ED_LINK_POINTS=["AUTOLINK_POINT","CUSTOM_BOX_A","CUSTOM_BOX_B","CUSTOM_BOX_C"];
+  function edLayerMenu(at){         // the kinds of layer the open animation can have: a stage has its own boxes and points, and everything else the rest
     const say=k=>k.toLowerCase().replace(/_/g, " ").replace(/\b./g, c=>c.toUpperCase());
     const d=TRAIL.data, why=trailKitWhyNot(), trail=d&&!why?[{ label:"Trail", act:()=>trailLayerAdd() }]:[];
-    const pieces=stageOpen()&&edCan("stagePieces"), boxes=pieces?ED_BOXES.concat(["CAMERA_BOX","DEATH_BOX"]):ED_BOXES, points=edCan("points")&&((d&&d.formatKeys||{}).entity||{})["layers/[]/pluginMetadata/com.fraymakers.FraymakersMetadata/pointType"]||[];
-    ctxOpen(at, [{ title:"New Layer" }, { label:"Picture", act:()=>edLayerAdd("IMAGE") }, { label:"Frame Script", act:()=>edLayerAdd("FRAME_SCRIPT") }, { label:"Label", act:()=>edLayerAdd("LABEL") }].concat(edCan("collisionBody")?[{ label:"Collision Body", act:()=>edLayerAdd("COLLISION_BODY") }]:[]).concat(pieces?[{ label:"Line Segment", act:()=>edLineAdd() }]:[]).concat(trail, points.length?[{ sep:1 }, { title:"Point" }]:[], points.map(k=>({ label:say(k), act:()=>edLayerAdd("POINT", k) })), [{ sep:1 }, { title:"Collision Box" }])
+    const stage=stageOpen(), pieces=stage&&edCan("stagePieces"), boxes=pieces?ED_STAGE_BOXES:stage?[]:ED_BOXES, all=edCan("points")&&((d&&d.formatKeys||{}).entity||{})["layers/[]/pluginMetadata/com.fraymakers.FraymakersMetadata/pointType"]||[];
+    // (a package's stage keeps any point as a named clip its code reads, so it is offered the others too)
+    const points=all.filter(k=>stage?ED_STAGE_POINTS.includes(k)||(!pieces&&!ED_LINK_POINTS.includes(k)):!ED_STAGE_POINTS.includes(k)&&(edCan("autolinkPoints")||!ED_LINK_POINTS.includes(k)));
+    ctxOpen(at, [{ title:"New Layer" }, { label:"Picture", act:()=>edLayerAdd("IMAGE") }, { label:"Frame Script", act:()=>edLayerAdd("FRAME_SCRIPT") }, { label:"Label", act:()=>edLayerAdd("LABEL") }].concat(edCan("collisionBody")&&!stage?[{ label:"Collision Body", act:()=>edLayerAdd("COLLISION_BODY") }]:[]).concat(pieces?[{ label:"Line Segment", act:()=>edLineAdd() }]:[]).concat(trail, points.length?[{ sep:1 }, { title:"Point" }]:[], points.map(k=>({ label:say(k), act:()=>edLayerAdd("POINT", k) })), boxes.length?[{ sep:1 }, { title:"Collision Box" }]:[])
       .concat(boxes.map(k=>({ label:say(k), act:()=>edLayerAdd("COLLISION_BOX", k) }))));
   }
-  const ED_HUE = { HURT_BOX:"240,214,110", HIT_BOX:"235,96,96", GRAB_BOX:"190,120,235", LEDGE_GRAB_BOX:"120,210,160", REFLECT_BOX:"110,200,230", NONE:"156,151,139",
+  const ED_HUE = { HURT_BOX:"240,214,110", HIT_BOX:"235,96,96", GRAB_BOX:"190,120,235", LEDGE_GRAB_BOX:"120,210,160", REFLECT_BOX:"110,200,230", ABSORB_BOX:"230,140,190", COUNTER_BOX:"110,140,240", NONE:"156,151,139",
     IMAGE:"110,110,104", LABEL:"156,151,139", FRAME_SCRIPT:"95,176,122", COLLISION_BODY:"255,165,60", POINT:"242,240,232" };      // (POINT is the theme's ink: tcRead keeps it so)
   function edHue(layer){
     if(layer.type==="COLLISION_BOX"&&layer.kind&&layer.kind.indexOf("CUSTOM")===0){ const k=trailBoxKey(layer.kind), i=(TRAIL.kinds||[]).indexOf(k), own=CUSTOM_KINDS.map(trailBoxKey).indexOf(k); return TRAIL_COLORS[(i<0?Math.max(0, own):i)%TRAIL_COLORS.length]; }
@@ -616,8 +622,8 @@
     return out;
   }
   // a change: made on the page at once, kept as an unsaved edit, and written into the entity on Save
-  // the game reads a box layer by its name as well as its kind (a custom box B layer is one named customboxb...), so a box layer keeps that start
-  function edBoxPrefix(l){ return l&&l.type==="COLLISION_BOX"&&l.kind?String(l.kind).toLowerCase().replace(/_/g, ""):""; }
+  // the game reads a box layer by its name as well as its kind (a custom box B layer is one named customboxb...), so a box layer keeps that start, and so do an autolink point and a custom box's
+  function edBoxPrefix(l){ return l&&l.kind&&(l.type==="COLLISION_BOX"||(l.type==="POINT"&&ED_LINK_POINTS.includes(l.kind)))?l.kind==="CAMERA_ANCHOR_BOX"?"Camera Anchor Box":String(l.kind).toLowerCase().replace(/_/g, ""):""; }
   function edBoxName(l, name){ const p=edBoxPrefix(l); return !p||name.indexOf(p)===0?name:p+" "+name; }
   // a keyframe's symbol, made its own: one other keyframes show too is copied first, under an id of its own
   function edOwnSym(now, s){

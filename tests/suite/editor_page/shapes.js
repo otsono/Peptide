@@ -10,12 +10,12 @@ const ctx={ TRAIL:{ edits:{}, docs:{}, sims:{}, data:null, frame:1, over:null },
 Object.assign(ctx, { window:{ addEventListener(){} }, document:{ addEventListener(){}, querySelectorAll:()=>[] }, addEventListener(){}, $:()=>null, trailCodeFill:()=>{ ctx.filled++; }, trailNow:()=>({ name:'jab', move:ctx.TRAIL.data.moves.jab }), stageOpen:()=>false, trailKitWhyNot:()=>'none', edCan:()=>true, ctxOpen:(at, rows)=>{ ctx.menu=rows; },
   edRebuild:move=>move.layers.forEach(l=>{ let at=0; l.keyframes.forEach(k=>{ k.start=at; at+=k.length; }); }) });
 ctx.peerAny=()=>false; vm.createContext(ctx);
-vm.runInContext([text.script_editor, line(text.editor, 'const ED_AS3_HIT=', '};'), line(text.editor, 'const ED_BOXES=', '];'), line(text.project_palette, 'const SND=', '} };'),
+vm.runInContext([text.script_editor, line(text.editor, 'const ED_AS3_HIT=', '};'), line(text.editor, 'const ED_BOXES=', '];'), line(text.editor, 'const ED_STAGE_BOXES=', '];\n'), line(text.project_palette, 'const SND=', '} };'),
   ...['edUid', 'edPristine', 'edTouch', 'edShaped', 'edLayerOf', 'edLayerAdd', 'edLayerDuplicate', 'edKeyInsert', 'edBlank', 'edStarts', 'edLayerMenu', 'edKeyAt', 'edFind', 'edBoxPrefix', 'edBoxName', 'edOwnSym', 'edPut', 'edSet', 'edHitFind', 'edHitStats', 'edHitWrite', 'edHitSet', 'frameDoc', 'codeKeep'].map(n=>grab(text.editor, n)),
-  ...['sndLang', 'edScriptLang', 'sndLine', 'edKeyAtFrame', 'edSoundCode', 'edSoundTold', 'edSoundAdd', 'edSoundRemove', 'edSoundMove', 'edEntityBatch'].map(n=>grab(text.project_palette, n))].join('\n;'), ctx);
+  ...['sndLang', 'edScriptLang', 'sndLine', 'edKeyAtFrame', 'edSoundCode', 'edSoundTold', 'edSoundAdd', 'edSoundRemove', 'edSoundMove', 'edEntityBatch', 'trailBoxesTaken'].map(n=>grab(text.project_palette, n))].join('\n;'), ctx);
 const T=ctx.TRAIL, STATS='library/HitboxStats.hx', plays=id=>'AudioClip.play(self.getResource().getContent("'+id+'"));\n', key=(id, length, more)=>Object.assign({ id:id, start:0, length:length, symbol:null, name:null, code:null, tweened:false, pluginMetadata:{} }, more);
 const open=layers=>{ Object.assign(ctx.ED, { ops:{}, shapes:{}, orig:{}, sel:null }); T.edits={}; T.docs={ [STATS]:'{\n\tjab: {\n\t\thitbox0: { damage: 7, angle: 40, note: [1, 2] }\n\t}\n}\n' };
-  T.data={ files:[], entities:[{ file:'Hero', id:'hero' }], hitboxStats:{ hero:STATS }, moves:{ jab:{ entity:'Hero', name:'jab', total:6, layers:layers } }, formatKeys:{ entity:{ 'layers/[]/pluginMetadata/com.fraymakers.FraymakersMetadata/pointType':['ENTRANCE_POINT', 'PIVOT_POINT'] } } }; ctx.edRebuild(T.data.moves.jab); };
+  T.data={ files:[], entities:[{ file:'Hero', id:'hero' }], hitboxStats:{ hero:STATS }, moves:{ jab:{ entity:'Hero', name:'jab', total:6, layers:layers } }, formatKeys:{ entity:{ 'layers/[]/pluginMetadata/com.fraymakers.FraymakersMetadata/pointType':['AUTOLINK_POINT', 'ENTRANCE_POINT', 'PIVOT_POINT'] } } }; ctx.edRebuild(T.data.moves.jab); };
 const code=id=>ctx.edEntityBatch().filter(b=>b.list==='keyframes'&&b.id===id&&'code' in b.set).map(b=>b.set.code), script=ks=>[{ id:'l', name:'Scripts', type:'FRAME_SCRIPT', kind:null, keyframes:ks }];
 
 // a sound put on, taken off or moved from a keyframe the file has is a change of its code, over a script edit not saved yet
@@ -48,5 +48,14 @@ ctx.edLayerDuplicate('h'); { const m=T.data.moves.jab, copy=m.layers[1], stats=l
   assert.ok(T.edits['file:'+STATS].includes('note: [1, 2]')); ctx.edLayerDuplicate('h'); same(m.layers.map(l=>l.index), [0, 2, 1, 1]); }
 
 // the points New Layer offers are the format's, and the one picked is what is made
-ctx.edLayerMenu(null); same(ctx.menu.filter(r=>/ Point$/.test(r.label||'')).map(r=>r.label), ['Entrance Point', 'Pivot Point']);
+ctx.edLayerMenu(null); same(ctx.menu.filter(r=>/ Point$/.test(r.label||'')).map(r=>r.label), ['Autolink Point', 'Pivot Point']);
 ctx.menu.find(r=>r.label==='Pivot Point').act(); assert.strictEqual(T.data.moves.jab.layers.pop().kind, 'PIVOT_POINT');
+// (named as the format names them)
+['AUTOLINK_POINT', 'CAMERA_ANCHOR_BOX', 'CAMERA_ANCHOR_BOX', 'COUNTER_BOX'].forEach(k=>ctx.edLayerAdd(k==='AUTOLINK_POINT'?'POINT':'COLLISION_BOX', k));
+same(T.data.moves.jab.layers.slice(-4).map(l=>l.name), ['autolinkpoint0', 'Camera Anchor Box 0', 'Camera Anchor Box 1', 'counterbox0']);
+same(['Camera Anchor Box 2', 'left'].map(n=>ctx.edBoxName({ type:'COLLISION_BOX', kind:'CAMERA_ANCHOR_BOX' }, n)), ['Camera Anchor Box 2', 'Camera Anchor Box left']);
+same(['AUTOLINK_POINT', 'CUSTOM_BOX_B', 'PIVOT_POINT'].map(k=>ctx.edBoxName({ type:'POINT', kind:k }, 'muzzle')), ['autolinkpoint muzzle', 'customboxb muzzle', 'muzzle']);
+// (one added after another is deleted takes the number that left free)
+{ const L=T.data.moves.jab.layers; L.splice(L.findIndex(l=>l.name==='Camera Anchor Box 0'), 1); ctx.edLayerAdd('COLLISION_BOX', 'CAMERA_ANCHOR_BOX'); const l=L[L.length-1]; same([l.name, l.index], ['Camera Anchor Box 0', 0]); }
+// (a custom point takes its kind from a new trail, as a box does)
+T.data.moves.jab.layers=[{ id:'c', name:'customboxa0', type:'POINT', kind:'CUSTOM_BOX_A', keyframes:[] }]; T.home='Hero'; ctx.trailsOn=()=>[]; ctx.trailBoxKey=String; same(Object.values(ctx.trailBoxesTaken('Hero')), [1]);

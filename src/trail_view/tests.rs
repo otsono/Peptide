@@ -731,6 +731,8 @@ fn what_a_shape_adds_keeps_its_own_tween_code_kind_and_number() {
         one("in3", "POINT", json!("ENTRANCE_POINT"), json!(1)),
         one("back", "POINT", json!("RESPAWN_POINT"), Value::Null),
         one("hold", "POINT", json!("GRAB_HOLD_POINT"), Value::Null),
+        one("pull", "POINT", json!("AUTOLINK_POINT"), Value::Null),
+        one("mark0", "POINT", json!("CUSTOM_BOX_B"), Value::Null), one("mark1", "POINT", json!("CUSTOM_BOX_B"), Value::Null),
         one("bare", "POINT", Value::Null, Value::Null),
         kept("hit0", "COLLISION_BOX", "kh"),
         // (a number the page gave one is its own, wherever it is in the order: stats are kept by it)
@@ -748,6 +750,8 @@ fn what_a_shape_adds_keeps_its_own_tween_code_kind_and_number() {
     assert_eq!(says("in3"), json!({ "index": 3, "pointType": "ENTRANCE_POINT" }));
     assert_eq!(says("back"), json!({ "index": 0, "pointType": "RESPAWN_POINT" }));
     assert_eq!(says("hold"), json!({ "pointType": "GRAB_HOLD_POINT" }));
+    assert_eq!(says("pull"), json!({ "pointType": "AUTOLINK_POINT" }));
+    assert_eq!(["mark0", "mark1"].map(says), [0, 1].map(|i| json!({ "index": i, "pointType": "CUSTOM_BOX_B" })));
     assert_eq!(by("layers", "bare")["pluginMetadata"], json!({}));
     assert_eq!(["hit0", "hit1", "hit2", "hitnew"].map(|id| says(id)["index"].as_i64().unwrap()), [0, 1, 2, 3]);
 }
@@ -1294,6 +1298,15 @@ fn an_animation_change_keeps_the_rest_of_the_entity_text() {
     let out2 = save::entity_text_changed(&out, &after, &dup).unwrap();
     assert_eq!(serde_json::from_str::<Value>(&out2).unwrap(), dup);
     assert!(out2.contains("\"odd\": 1.50"));
+}
+
+/// a custom box's point takes its kind as a box does, so no trail is given it
+#[test]
+fn a_custom_point_takes_its_kind() {
+    let layer = |id: &str, ty: &str, says: Value| json!({ "$id": id, "type": ty, "pluginMetadata": { "com.fraymakers.FraymakersMetadata": says } });
+    let entity = json!({ "animations": [{ "name": "a", "layers": ["p", "b", "n"] }],
+        "layers": [layer("p", "POINT", json!({ "pointType": "CUSTOM_BOX_A" })), layer("b", "COLLISION_BOX", json!({ "collisionBoxType": "CUSTOM_BOX_C" })), layer("n", "POINT", json!({ "pointType": "AUTOLINK_POINT" }))] });
+    assert_eq!(super::custom_kinds(&entity), json!({ "a": ["CUSTOM_BOX_A", "CUSTOM_BOX_C"] }));
 }
 
 /// the format table reads, every place is under a place it lists, and a text found elsewhere in
