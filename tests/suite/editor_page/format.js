@@ -5,7 +5,7 @@ const grab=(t, a)=>{ const i=t.indexOf(a); if(i<0) throw Error('the page has no 
 const POINTS='layers/[]/pluginMetadata/com.fraymakers.FraymakersMetadata/pointType';
 const manifest={ resourceId:'thing', content:[{ id:'hero', type:'character', name:'Hero', scriptId:'heroScript' }] };
 let menu=[], stage=true;
-const ctx={ TRAIL:{ data:{ projectFile:'a.fraytools', formatKeys:{ entity:{ [POINTS]:['AUTOLINK_POINT', 'CUSTOM_BOX_A', 'ENTRANCE_POINT', 'PIVOT_POINT'] } } } }, PAL_ICONS:{}, trailEsc:String, trailKitWhyNot:()=>'no', stageOpen:()=>stage, ctxOpen:(at, list)=>{ menu=list.map(i=>i.label); }, projNow:f=>f.endsWith('manifest.json')?manifest:{ publishFolders:[] } };
+const ctx={ TRAIL:{ data:{ projectFile:'a.fraytools', formatKeys:{ entity:{ [POINTS]:['AUTOLINK_POINT', 'CUSTOM_BOX_A', 'ENTRANCE_POINT', 'PIVOT_POINT'] } } } }, PAL_ICONS:{}, trailEsc:String, trailKitWhyNot:()=>'no', stageOpen:()=>stage, ctxOpen:(at, list)=>{ menu=list.map(i=>i.label||i.title); }, projNow:f=>f.endsWith('manifest.json')?manifest:{ publishFolders:[] } };
 vm.createContext(ctx);
 vm.runInContext([...['const ED_BOXES=', 'const ED_STAGE_BOXES=', 'function edLayerMenu('].map(n=>grab(text.editor, n)),
   ...['function edCan(', 'const PROJ_MANIFEST=', 'const PROJ_FORMS=', 'function projFormOf(', 'function projTests(', 'function projPropsHtml('].map(n=>grab(text.project_palette, n))].join('\n;'), ctx);
@@ -27,6 +27,7 @@ const has=(on, can)=>{ stage=on; ctx.TRAIL.data.can=can; ctx.edLayerMenu(); retu
 const fm={ points:true, autolinkPoints:true, stagePieces:true, collisionBody:true }, ssf2={ points:true };
 assert.deepStrictEqual(has(false, fm), ['Collision Body', 'Autolink Point', 'Pivot Point', 'Absorb Box', 'Counter Box', 'Hurt Box']);
 assert.strictEqual(menu.filter(l=>l==='Custom Box A').length, 2);
+assert(menu.indexOf('Collision Box')<menu.indexOf('Point'));
 assert.deepStrictEqual(has(true, fm), ['Entrance Point', 'Camera Anchor Box']);
 assert.deepStrictEqual(has(false, ssf2), ['Pivot Point', 'Absorb Box', 'Counter Box', 'Hurt Box']);
 assert.deepStrictEqual(has(true, ssf2), ['Pivot Point', 'Entrance Point']);
