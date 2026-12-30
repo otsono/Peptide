@@ -1259,15 +1259,20 @@ pub fn stage_known_as(package: &Path) -> Option<String> {
     inv.stage.iter().find(|(_, e)| e.file.eq_ignore_ascii_case(name)).map(|(id, _)| id.clone())
 }
 
+/// the stage a Live match is played on when the project is not a stage
+pub const LIVE_STAGE: &str = "finaldestination";
+
+/// the files put in as `PEPTIDE_SSF2_DATA` takes them, each `name=path`: the project's package first, which is how Live tells it from the rest
+pub fn swap_line(package: String, beside: impl IntoIterator<Item = String>) -> String {
+    std::iter::once(package).chain(beside).collect::<Vec<_>>().join(";")
+}
+
 /// what a session started for a project native to SSF2 puts in place of the game's own data, as
-/// `PEPTIDE_SSF2_DATA` takes it (`DAT357.ssf=/path;...`): the project's package, in the container
+/// `PEPTIDE_SSF2_DATA` takes it (`DAT357.ssf=/path;...`): the project's package first, in the container
 /// the game's copy comes in, in the slot the game reads it from, and the costume table with the
 /// project's colours in place of the game's own where there is one. music goes in for each track
 /// the stage `play_on` lists, so a match there plays it. written into `dir`, and done again only
 /// when the package changes or Peptide does. also gives the stage the package is, when the game lists it afresh.
-/// the stage a Live match is played on when the project is not a stage
-pub const LIVE_STAGE: &str = "finaldestination";
-
 pub fn live_swap(package: &Path, costumes: Option<&Path>, fighters: &[String], play_on: &str, dir: &Path) -> Result<(String, Option<String>)> {
     let app = ssf2_app()?;
     let swf = ssf2_swf_path(&app);
@@ -1297,10 +1302,10 @@ pub fn live_swap(package: &Path, costumes: Option<&Path>, fighters: &[String], p
     // (the costume table under the name the game has for it, whatever the copy it was made from is called)
     let table = match costumes.and_then(|c| Some((c, c.file_name()?.to_str()?))) {
         Some((c, name)) => match read_from(name) {
-            Some(slot) => format!(";{}", put_in(&slot, &stamp_of(c), &ssf2_converter::ssf::decompress(&std::fs::read(c)?)?)?),
-            None => format!(";{name}={}", c.display()),
+            Some(slot) => Some(put_in(&slot, &stamp_of(c), &ssf2_converter::ssf::decompress(&std::fs::read(c)?)?)?),
+            None => Some(format!("{name}={}", c.display())),
         },
-        None => String::new(),
+        None => None,
     };
     if fighters.is_empty() && ssf2_converter::sound_extractor::music_track_in(&ours, "").is_some_and(|(_, music)| music) {
         let stage = inv.stage.get(play_on).ok_or_else(|| anyhow!("the game has no stage {play_on} to play the music on"))?;
@@ -1314,18 +1319,18 @@ pub fn live_swap(package: &Path, costumes: Option<&Path>, fighters: &[String], p
     // (a package of no fighter, the game's shared data among them, goes in for the game's package of its own name)
     let named = || package.file_name().and_then(|n| n.to_str()).and_then(read_from);
     let Some(slot) = fighters.iter().find_map(|f| inv.character.get(f.as_str()).map(|e| e.file_pub.clone())).or_else(|| fighters.is_empty().then(named).flatten()) else {
-        let (said, stage) = new_content(&ours, &swf, &data, dir)?;
-        return Ok((format!("{said}{table}"), stage));
+        let (own, listed, stage) = new_content(&ours, &swf, &data, dir)?;
+        return Ok((swap_line(own, std::iter::once(listed).chain(table)), stage));
     };
-    Ok((format!("{}{table}", put(&slot)?), None))
+    Ok((swap_line(put(&slot)?, table), None))
 }
 
 /// a package the game does not have: put in under a file of its own, and the game's list of
 /// content (its mappings package) given what the package registers, the way the game lists its
 /// own: a fighter by the package's file, its guid, the name and series icon its bundle states, a
 /// place on the select screen and in the random pool; a stage (what registers a camera) by its
-/// file and guid. gives the files to put in (`name=path;...`), and the stage when it is one.
-fn new_content(ours: &[u8], swf: &Path, data: &Path, dir: &Path) -> Result<(String, Option<String>)> {
+/// file and guid. gives the package and that list to put in (`name=path` each), and the stage when it is one.
+fn new_content(ours: &[u8], swf: &Path, data: &Path, dir: &Path) -> Result<(String, String, Option<String>)> {
     let parsed = ssf2_converter::swf_parser::parse(ours)?;
     let (abc, meta) = parsed.abc_blocks.iter().filter_map(|b| ssf2_converter::abc_parser::parse(b).ok())
         .find_map(|abc| { let m = ssf2_converter::abc_parser::extract_main_package_metadata(&abc)?; Some((abc, m)) })
@@ -1352,7 +1357,7 @@ fn new_content(ours: &[u8], swf: &Path, data: &Path, dir: &Path) -> Result<(Stri
     std::fs::write(&listed, mappings.package(&mappings.json)?)?;
     let packed = ssf2_converter::ssf::rewrap_dat(&mappings.raw, ours).ok_or_else(|| anyhow!("the game's packages are not in the container it reads"))?;
     std::fs::write(&at, packed)?;
-    Ok((format!("{}={};{file_pub}={}", mappings.file_pub, listed.display(), at.display()), stage.then_some(own)))
+    Ok((format!("{file_pub}={}", at.display()), format!("{}={}", mappings.file_pub, listed.display()), stage.then_some(own)))
 }
 
 /// `peptide ssf2 export <project.fraytools> [-o <out.ssf>]`: the project's package with what its

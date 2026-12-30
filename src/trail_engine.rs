@@ -752,6 +752,25 @@ pub fn live_hold(mask: u32) { LIVE_MASK.store(mask, std::sync::atomic::Ordering:
 /// each goes to the game's own keyboard, so its controls and the player's bindings make of it what they would
 static LIVE_KEYS: std::sync::Mutex<Vec<(u32, u32, bool)>> = std::sync::Mutex::new(Vec::new());
 
+const DIRECTIONS: u32 = 0xF;
+/// a controller's right stick: up, down, left and right, in the order of the directions
+const RIGHT_STICK: u32 = DIRECTIONS << 13;
+const STRONG: u32 = 0x400000;
+
+/// a controller's controls as Fraymakers takes them from here: its right stick is a strong attack the way it is pushed
+/// (on its own the control does nothing unless the game reads the stick itself)
+fn pad_fm(mask: u32) -> u32 {
+    match (mask & RIGHT_STICK) >> 13 { 0 => mask, way => mask & !(RIGHT_STICK | DIRECTIONS) | STRONG | way }
+}
+
+/// the same as the session names SSF2's: its grab is the one called action, and strong with a direction held is its right
+/// stick's (attack pressed with one already held is a tilt there)
+fn pad_ssf2(mask: u32) -> u32 {
+    let held = mask & !(0x40 | 0x400) | if mask & 0x400 != 0 { 0x40 } else { 0 };
+    if mask & 0x40 == 0 { return held; }
+    match [4, 8, 1, 2].into_iter().find(|way| mask & way != 0) { Some(way) => held & !DIRECTIONS | way << 13, None => held | STRONG }
+}
+
 /// a key pressed or let go on the game played by hand: its code, and 1 or 2 for the left or right one of a pair.
 pub fn live_key(code: u32, location: u32, down: bool) {
     if let Ok(mut q) = LIVE_KEYS.lock() { q.push((code, location, down)); }
@@ -866,7 +885,8 @@ trait LiveGame: Send {
     fn key(&self, link: &mut Link, code: u32, location: u32, down: bool) -> Result<(), String>;
     /// the page's options, where the game has them
     fn show(&self, _link: &mut Link, _told: &mut Told) -> Result<(), String> { Ok(()) }
-    /// the controls the game has saved by name: `{ name, kind: "keyboard" | "pad", pad: what each of a controller's own does }`
+    /// the controls the game has saved by name: `{ name, kind: "keyboard" | "pad", pad: what each of a controller's own does,
+    /// on: the controllers the game remembers it for }`
     fn tags(&self, _link: &mut Link) -> Result<Vec<Value>, String> { Ok(Vec::new()) }
     /// how loud the whole game is, in hundredths
     fn volume(&self, link: &mut Link, volume: u8) -> Result<(), String>;
@@ -1001,7 +1021,7 @@ impl LiveGame for Fraymakers {
         link.ticks(2)?;
         playing(link)
     }
-    fn hold(&self, link: &mut Link, mask: u32) -> Result<(), String> { link.say(&format!("tvMe = {mask}; 1")).map(|_| ()) }
+    fn hold(&self, link: &mut Link, mask: u32) -> Result<(), String> { link.say(&format!("tvMe = {}; 1", pad_fm(mask))).map(|_| ()) }
     fn key(&self, link: &mut Link, code: u32, location: u32, down: bool) -> Result<(), String> { link.say(&format!("tvKey({code}, {location}, {down})")).map(|_| ()) }
     fn show(&self, link: &mut Link, told: &mut Told) -> Result<(), String> {
         use std::sync::atomic::Ordering;
@@ -1036,10 +1056,11 @@ impl LiveGame for Fraymakers {
     }
     fn tags(&self, link: &mut Link) -> Result<Vec<Value>, String> {
         let said = link.say("tvTags()")?;
+        let kept = link.say("tvTagOf()").unwrap_or_default();
         // (one that cannot be read is not offered, and takes none of the others with it)
         Ok(said.split('\t').filter_map(|t| t.split_once(':')).filter_map(|(kind, name)| {
             let pad = if kind == "pad" { serde_json::from_str(&link.say(&format!("tvPad({})", quoted(name))).ok()?).ok()? } else { Value::Null };
-            Some(json!({ "name": name, "kind": kind, "pad": pad }))
+            Some(json!({ "name": name, "kind": kind, "pad": pad, "on": if kind == "pad" { kept_for(&kept, name) } else { Vec::new() } }))
         }).collect())
     }
     fn volume(&self, link: &mut Link, volume: u8) -> Result<(), String> {
@@ -1073,10 +1094,27 @@ impl LiveGame for Fraymakers {
     fn frames(&self, total: usize) -> usize { total + 45 }
 }
 
-/// the package a swap puts in the game
-fn swap_package(dir: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(dir.join("swap")).ok()?;
-    text.lines().next()?.split(';').find_map(|one| one.split_once('=').map(|(_, p)| PathBuf::from(p)))
+/// the controllers, by the game's names for them, that the game remembers this tag for (`kept`: `controller:tag`, a tab between)
+fn kept_for<'a>(kept: &'a str, tag: &str) -> Vec<&'a str> {
+    kept.split('\t').filter_map(|k| k.split_once(':')).filter(|(_, name)| *name == tag).map(|(on, _)| on).collect()
+}
+
+/// the files a swap puts in the game, the project's package first
+fn swap_files(dir: &Path) -> Vec<PathBuf> {
+    let text = std::fs::read_to_string(dir.join("swap")).unwrap_or_default();
+    text.lines().next().unwrap_or("").split(';').filter_map(|one| one.split_once('=').map(|(_, p)| PathBuf::from(p))).collect()
+}
+
+/// the project's package, as a swap puts it in the game
+fn swap_package(dir: &Path) -> Option<PathBuf> { swap_files(dir).into_iter().next() }
+
+/// a mark of what a swap puts in besides the package: the costume table, the game's list of its content
+fn swap_rest(dir: &Path) -> String {
+    swap_files(dir).iter().skip(1).map(|p| {
+        let mut h = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&std::fs::read(p).unwrap_or_default(), &mut h);
+        format!("{}@{:x}\n", p.display(), std::hash::Hasher::finish(&h))
+    }).collect()
 }
 
 /// what a swap names and when what it names was last written: a session started on it reads that
@@ -1162,6 +1200,8 @@ impl Ssf2 {
         let (Some(new), Ok(old)) = (swap_package(dir), std::fs::read(dir.join("started.ssf"))) else {
             return Ok(if swap_package(dir).is_none() && !dir.join("started.ssf").exists() { Some(Vec::new()) } else { None });
         };
+        // (the rest is read once, as the game starts)
+        if swap_rest(dir) != std::fs::read_to_string(dir.join("started.rest")).unwrap_or_default() { return Ok(None) }
         let new = std::fs::read(&new).map_err(|e| e.to_string())?;
         let (old, new) = (ssf2_converter::ssf::decompress(&old).map_err(|e| e.to_string())?, ssf2_converter::ssf::decompress(&new).map_err(|e| e.to_string())?);
         // (a change past the code, such as a clip set to play another way, takes a new game)
@@ -1256,6 +1296,7 @@ impl LiveGame for Ssf2 {
         let _ = std::fs::write(dir.join("swapped"), swap_said(&dir.join("swap")));
         // (and the package it started on, to tell later what has changed since)
         match swap_package(dir) { Some(p) => { let _ = std::fs::copy(p, dir.join("started.ssf")); } None => { let _ = std::fs::remove_file(dir.join("started.ssf")); } }
+        let _ = std::fs::write(dir.join("started.rest"), swap_rest(dir));
         let _ = std::fs::copy(dir.join("said"), dir.join("started.said"));
     }
     // what changed since the game started is only attack box values: each is set on the match's
@@ -1313,11 +1354,9 @@ impl LiveGame for Ssf2 {
     fn spell(&self, project_dir: &Path, name: &str) -> String {
         crate::ssf2_target::ssf2_label_in(&[crate::places::at(project_dir, "conversion_stats.json")], name).unwrap_or_else(|| name.to_string())
     }
-    // (its grab is the control the session calls action)
     fn hold(&self, link: &mut Link, mask: u32) -> Result<(), String> {
         // (nothing held hands the fighter back to its own controller, and so to the keyboard)
-        let mask = if mask & 0x400 != 0 { (mask & !0x400) | 0x40 } else { mask };
-        self.ask(link, &format!("if (p0 != null) tvHold({}); 1", crate::vocab::fm_mask_to_ssf2(mask))).map(|_| ())
+        self.ask(link, &format!("if (p0 != null) tvHold({}); 1", crate::vocab::fm_mask_to_ssf2(pad_ssf2(mask)))).map(|_| ())
     }
     fn key(&self, link: &mut Link, code: u32, location: u32, down: bool) -> Result<(), String> {
         self.ask(link, &format!("tvKey({code}, {location}, {down})")).map(|_| ())
@@ -1826,6 +1865,8 @@ const LIVE_SCRIPT: &[&str] = &[
     "tvRest = new haxe.ds.StringMap(); tvTake = function(q, n) { if (q.deviceType == \"pad\") { var m = q.inputMap; var all = [for (k in m.keys()) [tvNum(k, tvDx), m.get(k)]]; for (k in [for (k in m.keys()) k]) m.remove(k); for (a in all) if (a[0] != \"\" && a[0] != \"-1\") m.set(a[0], a[1]); } q.name = n; tvRest.set(n, q); }; 1",
     "try { var had = __Type.resolveClass(\"pxf.util.SaveData\").getValue(tvDx ? \"inputProfilesSdl\" : \"inputProfilesDx\"); if (had != null) { var o = tvPr.profileSaveJsonToConfig(tvPr.profileReader.fromJson(had, \"\")); for (n in o.keys()) tvTake(tvPr.clone(o.get(n)), n + (tvDx ? \" (SDL)\" : \" (DirectX)\")); } } catch (e:Dynamic) {} 1",
     "tvFind = function(n) { n = n.split(\"\\t\").join(\" \"); var q = tvPr.profiles.get(n); return q == null ? tvRest.get(n) : q; }; tvTags = function() { return [for (m in [tvPr.profiles, tvRest]) for (n in m.keys()) m.get(n).deviceType + \":\" + n].concat([\".\"]).join(\"\\t\"); }; 1",
+    // (the tag the game remembers for the first of each kind of controller)
+    "tvTagOf = function() { var c = tvPr.deviceProfileCache; return [for (k in c.keys()) if (k != \"keyboard\" && c.get(k).get(0) != null) k + \":\" + c.get(k).get(0)].concat([\".\"]).join(\"\\t\"); }; 1",
     "tvPad = function(n) { var q = tvFind(n); var s = []; for (k in q.inputMap.keys()) { var m = 0; for (e in q.inputMap.get(k)) { var i = tvAt.indexOf(e); if (i >= 0 && (i != 23 || q.flags & 1 != 0)) m = m | (1 << i); } if (m != 0) s.push(\"\\\"\" + (tvDx ? tvNum(k, false) : k) + \"\\\":\" + m); } return \"{\" + s.join(\",\") + \"}\"; }; 1",
     "if (__loaded.worn == null) __loaded.worn = []; tvPadTag = null; tvKeyTag = null; tvHears = false; tvWear = function(d, q) { var was = null; for (w in __loaded.worn) if (w[0] == d) was = w; if (q == null) { if (was == null) return; q = was[1]; __loaded.worn.remove(was); } else { if (d.profile.name == q.name) return; if (was == null) __loaded.worn.push([d, d.profile]); } tvPr.applyToDevice(d, q, false); }; 1",
     // (emptying a player's list switches its devices off, so that comes first)
@@ -2042,6 +2083,8 @@ mod tests {
         // (the two are one set of names in the game)
         let named = |l: &str| l.split_once(" = function").map(|(n, _)| n.to_string());
         for l in &lines { if let Some(n) = named(l) { assert!(!LIVE_SCRIPT.iter().any(|x| named(x).as_ref() == Some(&n)), "{n} is Live's already"); } }
+        // (nor is one of Live's functions a value kept there)
+        for n in LIVE_SCRIPT.iter().flat_map(|l| l.split("; ")).filter_map(named) { assert!(!lines.iter().any(|l| l.split([';', '{']).any(|x| x.trim().starts_with(&format!("{n} = ")))), "{n} is written over"); }
         for step in ["tvRead", "tvWhole", "tvParsed", "tvScripts", "tvAfresh", "tvAsDrawn", "tvSheets", "tvBoxes", "tvEntities", "tvSprites", "tvContents", "tvNumbers", "tvAnimNumbers", "tvStats"] {
             assert!(lines.iter().any(|l| l.starts_with(&format!("{step} = function("))), "{step}");
         }
@@ -2058,6 +2101,50 @@ mod tests {
         assert_eq!(written_changes(&was, &said("// hero's 2 boxes\n{ a: { hitbox1: { damage: 9, direction: -40, effect_id: \"hit 2\" } } }", 1)), None);
         assert_eq!(written_changes(&was, &said("// hero's 2 boxes\n{ a: { hitbox0: { damage: 9, power: 1, direction: -40, effect_id: \"hit 2\" } } }", 1)), None);
         assert_eq!(written_changes(&was, &said(was["a.as"]["text"].as_str().unwrap(), 2)), None);
+    }
+
+    #[test]
+    fn a_controllers_right_stick_and_strong_button_are_each_games_own() {
+        let ssf2 = |mask| crate::vocab::fm_mask_to_ssf2(pad_ssf2(mask));
+        // up, down, left, right of the stick, the last with the left one held the other way
+        for (stick, fm, c) in [(0x2000, 1, 18), (0x4000, 2, 17), (0x8000, 4, 16), (0x10000, 8, 15)] {
+            assert_eq!((pad_fm(stick), ssf2(stick)), (STRONG | fm, 1 << c));
+        }
+        assert_eq!(pad_fm(0x10000 | 4), STRONG | 8);
+        assert_eq!([0x18, 0x40, 0x400].map(pad_fm), [0x18, 0x40, 0x400]);
+        // strong is not grab in SSF2, and smashes the way that is held
+        assert_eq!([0x400, 0x40, 0x48, 0x41].map(ssf2), [1 << 4, 1 << 5, 1 << 15, 1 << 18]);
+    }
+
+    #[test]
+    fn a_tag_is_told_with_the_controllers_the_game_remembers_it_for() {
+        let kept = "Steam Deck Controller:deck\tXInput Controller:my tag\tStadia Controller:my tag\t.";
+        assert_eq!(kept_for(kept, "my tag"), ["XInput Controller", "Stadia Controller"]);
+        assert!(kept_for(kept, "my").is_empty() && kept_for("null", "null").is_empty());
+    }
+
+    /// a package changed past its boxes, or anything put in beside it, takes a new SSF2: the game reads both as it starts
+    #[test]
+    fn a_fighter_changed_since_ssf2_started_starts_it_again() {
+        let dir = std::env::temp_dir().join(format!("peptide-swap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [own, list] = ["peptide_rival.ssf", "DAT1.ssf"].map(|n| dir.join(n));
+        let package = test_content::Fighter::rival().package();
+        std::fs::write(&own, &package).unwrap();
+        std::fs::write(&list, "fighters: rival").unwrap();
+        std::fs::write(dir.join("swap"), crate::ssf2::swap_line(format!("peptide_rival.ssf={}", own.display()), [format!("DAT1.ssf={}", list.display())])).unwrap();
+        assert_eq!(swap_package(&dir).as_deref(), Some(own.as_path()));
+        std::fs::write(dir.join("fighters"), "rival").unwrap();
+        std::fs::write(dir.join("said"), "{}").unwrap();
+        Ssf2.started(&dir);
+        assert!(Ssf2.refreshable(&dir), "nothing changed");
+        std::fs::write(&own, test_content::music()).unwrap();
+        assert!(!Ssf2.refreshable(&dir), "the package changed");
+        std::fs::write(&own, &package).unwrap();
+        assert!(Ssf2.refreshable(&dir), "the package as it was");
+        std::fs::write(&list, "fighters: rival, another").unwrap();
+        assert!(!Ssf2.refreshable(&dir), "what is beside it changed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
