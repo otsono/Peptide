@@ -63,9 +63,9 @@ jobs:
         echo "window.ipc.postMessage('@@log:opened ' + [typeof edBatchSet, typeof projectValidate, typeof bootRoute].join(' ')); setTimeout(function(){ window.ipc.postMessage('@@app:quit'); }, 0);" > "$RUNNER_TEMP/opens.js"
         cargo build --bin peptide
         # (a page that does not open is said in a dialog, which waits to be closed)
-        PEPTIDE_GUI_EVAL="$RUNNER_TEMP/opens.js" timeout 120 ./build/debug/peptide.exe ui || true
-        cat "$USERPROFILE/.peptide/peptide.log"
-        grep -q "opened function function function" "$USERPROFILE/.peptide/peptide.log"
+        PEPTIDE_GUI_EVAL="$RUNNER_TEMP/opens.js" timeout 120 ./build/debug/peptide.exe ui > "$RUNNER_TEMP/opens.log" 2>&1 || true
+        cat "$RUNNER_TEMP/opens.log"
+        grep -q "opened function function function" "$RUNNER_TEMP/opens.log"
 
   advisories:
     # a dependency with a published security advisory fails the check
