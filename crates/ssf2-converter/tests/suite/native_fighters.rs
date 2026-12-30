@@ -147,10 +147,10 @@ fn what_cannot_be_written_is_said() {
     assert_eq!(p.summary.left_out, ["calls frobnicate, which Fraymakers has nothing for"]);
     assert!(crafty::crafty().summary.left_out.is_empty());
     // a state no fighter here has, a call that does nothing here, and an effect no file has (which is named as missing)
-    let p = Project::convert(&[("crafty", &crafty::package("self.setState(CState.DEAD);\nself.setFinalMeter(0);\nself.attachEffect(\"nobody_spark\");"))], |_| {});
-    let (state, meter) = ("puts itself in its DEAD state, which this engine's fighters have none of", "setFinalMeter: a final smash meter set by code");
-    assert_eq!(gaps(&p, "crafty"), [state, meter, "the effect nobody_spark it shows, which has no art here"]);
-    assert_eq!(p.summary.left_out, [state.replace("this engine's", "Fraymakers'").as_str(), meter]);
+    let p = Project::convert(&[("crafty", &crafty::package("self.setState(CState.DEAD);\nself.startFinalCutscene(1);\nself.attachEffect(\"nobody_spark\");"))], |_| {});
+    let (state, scene) = ("puts itself in its DEAD state, which this engine's fighters have none of", "startFinalCutscene: a final smash cutscene asked of another fighter");
+    assert_eq!(gaps(&p, "crafty"), [state, scene, "the effect nobody_spark it shows, which has no art here"]);
+    assert_eq!(p.summary.left_out, [state.replace("this engine's", "Fraymakers'").as_str(), scene]);
     assert!(p.summary.missing.borrowed.iter().any(|b| b == "nobody_spark"), "{:?}", p.summary.missing);
 }
 

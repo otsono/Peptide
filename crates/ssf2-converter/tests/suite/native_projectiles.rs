@@ -48,7 +48,7 @@ fn each_state_of_a_projectile_hits_as_it_states() {
     script.module("stats", &text).unwrap_or_else(|e| panic!("{e}\n{text}"));
     let damages: Vec<(String, Vec<f64>)> = ["projectileIdle", "projectileActive"].iter().map(|a| {
         let at = text.lines().skip_while(|l| l.trim() != format!("{a}: {{")).nth(1).unwrap_or_else(|| panic!("no {a} in\n{text}"));
-        (a.to_string(), regex::Regex::new(r"hitbox\d: \{ damage: ([\d.]+)").unwrap().captures_iter(at).map(|c| c[1].parse().unwrap()).collect())
+        (a.to_string(), regex::Regex::new(r"hitbox\d: \{ [^{}]*?\bdamage: ([\d.]+)").unwrap().captures_iter(at).map(|c| c[1].parse().unwrap()).collect())
     }).collect();
     assert_eq!(damages, [("projectileIdle".to_string(), vec![5.0]), ("projectileActive".to_string(), vec![12.0, 2.0])]);
 }

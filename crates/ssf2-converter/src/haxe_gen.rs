@@ -714,7 +714,8 @@ fn format_attack(name: &str, hitboxes: &[Hitbox], inherited_from: Option<&str>, 
         // 110%, is the same here: this engine reads a negative hitstun as that multiplier)
         let share = hb_cfg.keys_for("hitstun").iter().find_map(|k| hb.raw.get(k.as_str()).copied())
             .filter(|l| *l < 0.0 && *l != -1.0);
-        if let Some(l) = share {
+        // (one that keeps the one it hits from acting states its hitstun outright)
+        if flag("hitstun").is_some() {} else if let Some(l) = share {
             out.push_str(&req("character.stats.hitbox_field_hitstun", &t.hitbox_field_hitstun)
                 .replace("{{hitstun}}", &fmt_num(l)));
         } else if hitstun != -1 {
@@ -3623,6 +3624,12 @@ fn attach_effect_names(model: &crate::model::SourceModel) -> std::collections::B
     out
 }
 
+/// the sounds the boxes of a package name their hits by (`hitbox_stats.jsonc` `named`)
+pub(crate) fn hit_sounds_named(model: &crate::model::SourceModel) -> std::collections::BTreeSet<String> {
+    let of = |k: &str| crate::mappings::character_hitbox_stats().named.iter().any(|n| n.ssf2_key == k && n.what == crate::mappings::Named::Sound);
+    crate::compile::facts::hits_named(model.classes.values()).into_iter().filter(|(k, _)| of(k)).map(|(_, v)| v).collect()
+}
+
 /// A package an effect was borrowed from, kept open so the effect can be drawn from it.
 ///
 /// The entity is built from the images of the file the effect LIVES in, not this character's, so
@@ -3746,6 +3753,7 @@ fn import_shared_effects(
     if !want.is_empty() {
         // (a project kept in SSF2's format still asks for them by name)
         if !crate::kept::on() { want.iter().for_each(|w| crate::shared_packages::note_missing(Some(w))); }
+        crate::shared_packages::note_nowhere(want.iter());
         log::warn!("effects {char_name} names that no package defines: {}",
             want.iter().cloned().collect::<Vec<_>>().join(", "));
     }

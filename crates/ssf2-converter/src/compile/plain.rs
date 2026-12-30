@@ -1009,7 +1009,10 @@ pub fn box_stats(script: &mut String, frames: &mut [String]) {
         for it in &items {
             let c = pair.captures(it.trim())?;
             let (k, v) = (&c[1], c[2].to_string());
-            // (one that buries, or moves what a shield takes, is left to the rule that works it out)
+            // (one that buries, keeps a foe from acting, names a sound or an effect, or moves what a
+            // shield takes, is left to the rule that works it out)
+            if hb.nothing(k) { continue }
+            if hb.named.iter().any(|n| n.ssf2_key == *k) || hb.stun.iter().any(|s| s.ssf2_key == *k) || hb.flags.iter().any(|f| f.ssf2_key == *k && hb.flags.iter().filter(|g| g.fm_field == f.fm_field).count() > 1) { return None }
             if hb.bury.as_ref().is_some_and(|b| b.ssf2_key == *k) || k == "shieldDamage" || k == "damage" && shields { return None }
             if k == "weightKB" { if v.parse::<f64>().is_ok_and(|n| n <= 0.0) { continue } return None }
             if crate::emit::native_fighter::BOX_RULES.contains(&k) { meta.push(format!("{k}: {v}")); }

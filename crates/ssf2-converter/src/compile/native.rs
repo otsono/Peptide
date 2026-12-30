@@ -54,6 +54,8 @@ struct Calls {
     projectile_stats: BTreeMap<String, String>,
     /// an item stat written by its code, as the engine's stat (`{v}` the value)
     item_stats: BTreeMap<String, String>,
+    /// the animation each pose of a hurt fighter's clip is here (`forceGrabbedHurtFrame`)
+    hurt_poses: BTreeMap<String, String>,
     /// an item stat its own code reads that its handler keeps as it runs (`{declared}` what it declares)
     item_stat_reads: BTreeMap<String, String>,
     /// a projectile's states, by the source's names, as the engine's test (`{self}` the projectile)
@@ -79,6 +81,10 @@ fn calls() -> &'static Calls {
             if k == "records" || k == "record_calls" {
                 let m: BTreeMap<String, String> = v.as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
                 if k == "records" { t.records = m } else { t.record_calls = m }
+                continue;
+            }
+            if k == "hurt_poses" {
+                t.hurt_poses = v.as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
                 continue;
             }
             if k == "projectile_states" {
@@ -3306,9 +3312,10 @@ impl<'o, 'a> Writer<'o, 'a> {
                 if k == "hasEffect" { return Ok((format!("({arg}.data.hitboxStats.flinch != false)"), Ty::Bool)) }
                 // (one this engine keeps none of: nothing, as the box has none here)
                 // (one this engine has no stat for: what the box's metadata carries)
-                if crate::mappings::character_hitbox_stats().no_counterpart.iter().any(|x| x == k) {
+                if crate::mappings::character_hitbox_stats().kept(k) {
                     return Ok((format!("({arg}.data.hitboxStats.metadata == null ? null : {arg}.data.hitboxStats.metadata.{k})"), Ty::Any));
                 }
+                if let Some(t) = flag_read(&format!("{arg}.data.hitboxStats"), k) { return Ok((t, Ty::Bool)) }
                 let (f, scale) = hitbox_field(k)?;
                 let v = format!("{arg}.data.hitboxStats.{f}");
                 return Ok((match scale { Some(sc) => format!("{v} / {}", number(sc)), None => v }, Ty::Num));
@@ -5485,7 +5492,12 @@ impl<'o, 'a> Writer<'o, 'a> {
                     self.util("clipAdd")?;
                     return Ok(("if (me.parentOf != null) clipRemove(me.parentOf(), me)".into(), Ty::Any));
                 }
-                if matches!(x, Expr::This) || self.is_clip(x) { self.gaps.insert("takes a part of its clip off, which this engine draws into its art".into()); return Ok(("// (not ported: a part of its clip takes itself off; this engine draws it with the rest)".into(), Ty::Any)) }
+                // (its art is drawn here as it plays there, `nest`: gone from the frame that takes it off,
+                // unless a test only the game settles does)
+                if matches!(x, Expr::This) || self.is_clip(x) {
+                    if !taken_off(&self.body) { self.gaps.insert("takes a part of its clip off by a test of the game, which this engine draws into its art".into()); }
+                    return Ok(("// (a part of its clip takes itself off: its art is drawn without it from here)".into(), Ty::Any));
+                }
                 let (v, _) = self.expr(x)?;
                 return Ok((format!("if ({v} != null && !{v}.isDisposed()) {v}.kill()"), Ty::Any));
             }
@@ -5696,6 +5708,51 @@ impl<'o, 'a> Writer<'o, 'a> {
         (!names.is_empty()).then_some(names)
     }
 
+    /// what a box's hit is heard or seen as, where its code writes it: the engine's name for the sound
+    /// or the effect the source names (none: `#n/a`; an effect its package only borrows, one of the
+    /// game's: `null`, this engine's own). nothing where that takes working the name out twice
+    fn named_in_box(&mut self, n: &crate::mappings::HitboxNamed, v: &Expr) -> Result<Option<String>, String> {
+        const NONE: &str = "\"#n/a\"";
+        let sound = n.what == crate::mappings::Named::Sound;
+        let mut v = v;
+        while let Expr::Coerce(_, x) | Expr::Convert(_, x) = v { v = x; }
+        match v {
+            Expr::Null | Expr::Undefined => return Ok(Some(NONE.into())),
+            Expr::Str(s) if s.is_empty() => return Ok(Some(NONE.into())),
+            Expr::Str(s) if !sound => return Ok(Some(self.own_hit_effect(s).unwrap_or_else(|| "null".into()))),
+            _ => {}
+        }
+        if !sound {
+            let own: Vec<(String, String)> = self.effects_named(v).into_iter().filter_map(|n| Some((self.own_hit_effect(&n)?, n))).collect();
+            let (t, _) = self.expr(v)?;
+            if !repeats(&t) { return Ok(None) }
+            let t = paren(&t);
+            return Ok(Some(format!("{t} == null ? {NONE} : {}null", own.iter().map(|(made, n)| format!("{t} == {} ? {made} : ", quote(n))).collect::<String>())));
+        }
+        self.names_sound(v, 0);
+        let (t, _) = self.expr(v)?;
+        let made = format!("self.getResource().getContent({t})");
+        Ok(Some(if matches!(v, Expr::Str(_)) || !repeats(&t) { made } else { format!("{} == null ? {NONE} : {made}", paren(&t)) }))
+    }
+
+    /// the same for a record worked out as it runs (`r`), whose name is any of those the project's
+    /// code writes under that stat
+    fn named_as_it_runs(&mut self, n: &crate::mappings::HitboxNamed) -> Option<String> {
+        let names: Vec<String> = self.o.facts.hits_named.iter().filter(|(k, _)| *k == n.ssf2_key).map(|(_, v)| v.clone()).collect();
+        let at = format!("r.{}", n.ssf2_key);
+        if n.what == crate::mappings::Named::Sound {
+            self.sounds.extend(names);
+            return Some(format!("self.getResource().getContent({at})"));
+        }
+        Some(names.iter().filter_map(|x| Some(format!("{at} == {} ? {} : ", quote(x), self.own_hit_effect(x)?))).collect::<String>() + "null")
+    }
+
+    /// an effect the package itself has, as the name a box gives it
+    fn own_hit_effect(&self, name: &str) -> Option<String> {
+        self.o.model.classes.get(name)?;
+        (self.o.effect)(name).and_then(|(stats, _)| hit_effect(&stats))
+    }
+
     /// an effect it makes and lets go of, named outright, with its options written out: the
     /// engine's own effect, where the source puts it
     fn effect(&mut self, args: &[Expr]) -> Result<(String, Ty), String> {
@@ -5708,7 +5765,8 @@ impl<'o, 'a> Writer<'o, 'a> {
         if from_power { named = Some(quote(&name)); found = Some((String::new(), None)); }
         let Some((stats, gone)) = found else {
             // (one with no art in this conversion shows nothing on either path)
-            self.gaps.insert(format!("the effect {name} it shows, which has no art here"));
+            // (one no package on this machine has shows nothing in the source either)
+            if !crate::shared_packages::nowhere(&name) { self.gaps.insert(format!("the effect {name} it shows, which has no art here")); }
             if self.top { return Ok((format!("// (the source shows its effect {name} here, which has no art in this conversion)"), Ty::Any)) }
             // (as a value: the effect it would keep is none)
             return Ok(("null".into(), Ty::Object));
@@ -6137,7 +6195,28 @@ impl<'o, 'a> Writer<'o, 'a> {
                 "play" => Ok((format!("if ({who} != null) {who}.hold(false)"), Ty::Any)),
                 "stop" => Ok((format!("if ({who} != null) {who}.hold(true)"), Ty::Any)),
                 "setFallthrough" => Ok((format!("if ({who} != null) {who}.setFallthrough({})", a(self, 0)?), Ty::Any)),
-                // (the order a plane draws its clips in: this engine draws each piece on its own layer)
+                // (the order a plane draws its clips in: the midground's holds the match's objects and
+                // effects, whose order is this engine's own; a piece of a plane is drawn on its own layer)
+                // (an object is named there by its `getMC()`; any other clip is an effect, made in front
+                // of them all: it changes places by going behind the other)
+                "swapChildren" | "setChildIndex" if who == "planePart(\"terrain\")" => {
+                    let object = |e: Option<&Expr>| matches!(e, Some(Expr::Call(g, _)) if matches!(&**g, Expr::Member(_, n) | Expr::Name(n) if n == "getMC"));
+                    let (one, two) = (object(args.first()), object(args.get(1)));
+                    let (x, y) = (a(self, 0)?, a(self, 1)?);
+                    let behind = |fx: &str, of: &str| Ok((format!("if ({fx} != null) {fx}.sendBehind({of})"), Ty::Any));
+                    let piece = x.starts_with("planePart(") || y.starts_with("planePart(");
+                    match (m, one, two) {
+                        ("swapChildren", true, false) if !piece => behind(&y, &x),
+                        ("swapChildren", false, true) if !piece => behind(&x, &y),
+                        ("swapChildren", true, true) => { self.util("drawOrderParent")?; Ok((format!("drawOrderSwap({x}, {y})"), Ty::Any)) }
+                        ("setChildIndex", true, _) => { self.util("drawOrderParent")?; Ok((format!("drawOrderSet({x}, {y})"), Ty::Any)) }
+                        ("setChildIndex", false, _) if !piece && y == "0" => { self.util("drawOrderParent")?; behind(&x, "drawOrder()[0]") }
+                        _ => {
+                            self.gaps.insert("moves a clip in its plane's drawing order, where this engine draws each piece on its own layer".into());
+                            Ok(("// (not ported: a clip moved in its plane's drawing order; this engine draws each piece on its own layer)".into(), Ty::Any))
+                        }
+                    }
+                }
                 "swapChildren" | "swapChildrenAt" | "setChildIndex" => {
                     self.gaps.insert("moves a clip in its plane's drawing order, where this engine draws each piece on its own layer".into());
                     Ok(("// (not ported: a clip moved in its plane's drawing order; this engine draws each piece on its own layer)".into(), Ty::Any))
@@ -6377,12 +6456,14 @@ impl<'o, 'a> Writer<'o, 'a> {
                         continue;
                     }
                     let Some(t) = calls().item_stats.get(k).cloned() else { self.gaps.insert(format!("writes its item stat {k}, which this engine keeps none of")); continue };
+                    // (one only the source's computer players look at)
+                    if t.is_empty() { continue }
                     let (v, _) = self.expr(v)?;
                     // (one the item handler keeps itself is a statement of its own, `;` ended)
                     if t.ends_with(';') { kept.push(t.replace("{v}", &v)); } else { set.push(self.stat_code(&t, &v)); }
                 }
                 if !set.is_empty() { kept.insert(0, format!("self.updateGameObjectStats({{ {} }});", set.join(", "))); }
-                if kept.is_empty() { return Ok(("// (its code writes item stats this engine keeps none of)".into(), Ty::Any)) }
+                if kept.is_empty() { return Ok(("// (its code writes item stats that do nothing here)".into(), Ty::Any)) }
                 return Ok((kept.join("\n").trim_end_matches(';').to_string(), Ty::Any));
             }
             // its holder told to throw it: the throw its handler makes
@@ -6392,6 +6473,11 @@ impl<'o, 'a> Writer<'o, 'a> {
                 return Ok((if n == "DEAD" { format!("({who} == null || {who}.isDisposed())") } else { format!("({who} != null && !{who}.isDisposed())") }, Ty::Bool));
             }
             // a projectile's state, by the source's name for it
+            // the ones it holds in a pose of being hurt (one the source's fighters have none of shows nothing)
+            ("grabbedHurtFrame", [Expr::Str(l)]) => return Ok((match calls().hurt_poses.get(l) {
+                Some(anim) => format!("if ({who}.getAllGrabbedFoes() != null) for (foe in {who}.getAllGrabbedFoes()) foe.playAnimation({})", quote(anim)),
+                None => { self.gaps.insert(format!("grabbedHurtFrame: {l}, a pose no animation of this engine's is")); "// (not ported: a pose of the one it holds)".into() }
+            }, Ty::Any)),
             ("inState", [Expr::Member(c, n)]) if matches!(&**c, Expr::Name(c) if short(c) == "PeptidePState") => {
                 let t = calls().projectile_states.get(n).ok_or_else(|| format!("tests a projectile's state {n}, which has no row in native_calls.jsonc"))?;
                 return Ok((t.replace("{self}", who), Ty::Bool));
@@ -6401,6 +6487,12 @@ impl<'o, 'a> Writer<'o, 'a> {
                 && pairs.len() == 1 && matches!(&pairs[0].0, Expr::Str(k) if k == "refreshRate") => {
                 let (v, _) = self.expr(&pairs[0].1)?;
                 return Ok((format!("if ({who} != null && {who}.exports.__refresh != null) {who}.exports.__refresh({v})"), Ty::Any));
+            }
+            // the attack another object hits as: each of its boxes', so that a foe one of them has hit
+            // is not hit again by the others
+            ("updateAnimationStats" | "updateAttackStats", [Expr::Object(pairs)]) if !mine && matches!(pairs.as_slice(), [(Expr::Str(k), _)] if k == "atk_id") => {
+                let (v, _) = self.expr(&pairs[0].1)?;
+                return Ok((attack_id_set(who, &v), Ty::Any));
             }
             // attack stats written on another object, that this engine keeps none of: nothing here
             ("updateAnimationStats" | "updateAttackStats", [Expr::Object(pairs)]) if !mine && self.o.fighter
@@ -6476,25 +6568,26 @@ impl<'o, 'a> Writer<'o, 'a> {
             // (its own box's, or one of an object it made: an item it holds)
             // (one this engine keeps none of reads as nothing, as its writes land on nothing)
             // (a fighter's own box's: what the box's metadata carries; a box declaring none reads as nothing)
-            ("getHitboxStat", [i, Expr::Str(k)]) if mine && self.o.fighter && crate::mappings::character_hitbox_stats().no_counterpart.iter().any(|x| x == k) => {
+            ("getHitboxStat", [i, Expr::Str(k)]) if mine && self.o.fighter && crate::mappings::character_hitbox_stats().kept(k) => {
                 let i = self.box_ix(i)?;
                 return Ok((format!("(self.getHitboxStats({i}) == null || self.getHitboxStats({i}).metadata == null ? null : self.getHitboxStats({i}).metadata.{k})"), Ty::Any));
             }
             // (an object's own box's, by its number: what the box declares)
-            ("getHitboxStat", [i, Expr::Str(k)]) if mine && !self.o.fighter && crate::mappings::character_hitbox_stats().no_counterpart.iter().any(|x| x == k)
+            ("getHitboxStat", [i, Expr::Str(k)]) if mine && !self.o.fighter && crate::mappings::character_hitbox_stats().kept(k)
                 && box_index(i).is_ok() && (self.o.declared)(&format!("attackBoxes.attackBox{}.{k}", box_name_suffix(i))).is_some() => {
                 return Ok(((self.o.declared)(&format!("attackBoxes.attackBox{}.{k}", box_name_suffix(i))).unwrap_or_else(|| "null".into()), Ty::Any));
             }
             // (another fighter's box's: what its box's metadata carries)
-            ("getHitboxStat", [i, Expr::Str(k)]) if !mine && self.o.fighter && crate::mappings::character_hitbox_stats().no_counterpart.iter().any(|x| x == k) => {
+            ("getHitboxStat", [i, Expr::Str(k)]) if !mine && self.o.fighter && crate::mappings::character_hitbox_stats().kept(k) => {
                 let n = self.box_ix(i)?;
                 return Ok((format!("({who} == null || {who}.getHitboxStats({n}) == null || {who}.getHitboxStats({n}).metadata == null ? null : {who}.getHitboxStats({n}).metadata.{k})"), Ty::Any));
             }
-            ("getHitboxStat", [_, Expr::Str(k)]) if (mine || self.o.fighter) && crate::mappings::character_hitbox_stats().no_counterpart.iter().any(|x| x == k) => {
+            ("getHitboxStat", [_, Expr::Str(k)]) if (mine || self.o.fighter) && crate::mappings::character_hitbox_stats().kept(k) => {
                 self.gaps.insert(format!("reads its box's {k}, which this engine keeps none of"));
                 return Ok(("null".into(), Ty::Any));
             }
             ("getHitboxStat", [i, Expr::Str(k)]) if mine || self.o.fighter => {
+                if flag_read("", k).is_some() { let i = self.box_ix(i)?; return Ok((flag_read(&format!("{who}.getHitboxStats({i})"), k).unwrap_or_default(), Ty::Bool)) }
                 let (field, scale) = hitbox_field(k)?;
                 let i = self.box_ix(i)?;
                 let back = scale.map(|s| format!(" / {}", number(s))).unwrap_or_default();
@@ -6526,7 +6619,20 @@ impl<'o, 'a> Writer<'o, 'a> {
                             cases.push(format!("if (r.{k} != null) s.{field} = {v};"));
                         }
                     }
-                    for fl in hb.flags.iter().filter(|f| has(&f.ssf2_key)) {
+                    for x in hb.same.iter().filter(|x| has(&x.ssf2_key)) { let k = &x.ssf2_key; cases.push(format!("if (r.{k} != null) s.{} = r.{k};", x.fm_field)); }
+                    for x in hb.named.iter().filter(|x| has(&x.ssf2_key)) { if let Some(v) = self.named_as_it_runs(x) { cases.push(format!("if (r.{} != null) s.{} = {v};", x.ssf2_key, x.fm_field)); } }
+                    for x in hb.stun.iter().filter(|x| has(&x.ssf2_key)) { let k = &x.ssf2_key; cases.push(format!("if (r.{k} > 0) s.{} = r.{k} * {};", x.fm_field, number(x.frames))); }
+                    // (the ones that share a field: the first of them it states)
+                    let shares = |f: &crate::mappings::HitboxFlag| hb.flags.iter().filter(|x| x.fm_field == f.fm_field).count() > 1;
+                    let mut group: Vec<&crate::mappings::HitboxFlag> = hb.flags.iter().filter(|f| has(&f.ssf2_key) && shares(f)).collect();
+                    while let Some(first) = group.first().copied() {
+                        let (of, rest): (Vec<_>, Vec<_>) = group.into_iter().partition(|f| f.fm_field == first.fm_field);
+                        group = rest;
+                        let asked: Vec<String> = of.iter().map(|f| format!("r.{} != null", f.ssf2_key)).collect();
+                        let picks: String = of.iter().map(|f| format!("r.{} == {} ? {} : ", f.ssf2_key, f.when, f.value)).collect();
+                        cases.push(format!("if ({}) s.{} = {picks}{};", asked.join(" || "), first.fm_field, first.otherwise.as_deref().unwrap_or("null")));
+                    }
+                    for fl in hb.flags.iter().filter(|f| has(&f.ssf2_key) && !shares(f)) {
                         let k = &fl.ssf2_key;
                         cases.push(match &fl.otherwise {
                             Some(other) if other == "true" && fl.value == "false" && !fl.when => format!("if (r.{k} != null) s.{} = r.{k} == true;", fl.fm_field),
@@ -6737,9 +6843,11 @@ impl<'o, 'a> Writer<'o, 'a> {
                 let mut meta = Vec::new();
                 // (what is worked out from the box once the write is on it)
                 let mut after: Vec<String> = Vec::new();
-                for (k, v) in pairs {
+                // (how long it holds the one it hits goes last: it is that field whatever else writes it)
+                let holds = |k: &Expr| matches!(k, Expr::Str(k) if crate::mappings::character_hitbox_stats().stun.iter().any(|s| s.ssf2_key == *k));
+                for (k, v) in pairs.iter().filter(|(k, _)| !holds(k)).chain(pairs.iter().filter(|(k, _)| holds(k))) {
                     let Expr::Str(k) = k else { return Err("writes a box stat by a name worked out as it runs".into()) };
-                    if self.o.fighter && who == "self" && crate::emit::native_fighter::box_meta_keys().contains(k) {
+                    if who == "self" && (if self.o.fighter { crate::emit::native_fighter::box_meta_keys(self.o.facts).contains(k) } else { !self.o.stage && OBJECT_BOX_RULES.contains(&k.as_str()) }) {
                         let (t, _) = self.expr(v)?;
                         meta.push(format!("{k}: {t}"));
                         // (one worked out as it runs may be any of them: put back where a rule judges a hit by it)
@@ -6748,8 +6856,9 @@ impl<'o, 'a> Writer<'o, 'a> {
                             Err(_) if crate::emit::native_fighter::BOX_RULES.contains(&k.as_str()) => { self.box_meta.insert((self.class.clone(), 0, k.clone())); }
                             Err(_) => {}
                         }
-                        if !crate::mappings::character_hitbox_stats().flags.iter().any(|f| f.ssf2_key == *k) {
-                            if !crate::emit::native_fighter::BOX_RULES.contains(&k.as_str()) { self.gaps.insert(format!("writes its box's {k}, which this engine keeps none of")); }
+                        let hb = crate::mappings::character_hitbox_stats();
+                        if !hb.flags.iter().any(|f| f.ssf2_key == *k) && !hb.named.iter().any(|n| n.ssf2_key == *k) {
+                            if !crate::emit::native_fighter::BOX_RULES.contains(&k.as_str()) && !hb.nothing(k) { self.gaps.insert(format!("writes its box's {k}, which this engine keeps none of")); }
                             continue
                         }
                     }
@@ -6770,6 +6879,38 @@ impl<'o, 'a> Writer<'o, 'a> {
                     if matches!(k.as_str(), "kbConstant" | "power") && pairs.iter().any(|(x, v)| matches!(x, Expr::Str(x) if x == "weightKB") && literal(v).is_some_and(|t| t.parse::<f64>().is_ok_and(|n| n > 0.0))) { continue }
                     // a true-or-false field the engine states under its own (`flags`): stated when it holds
                     let hb = crate::mappings::character_hitbox_stats();
+                    if hb.nothing(k) { continue }
+                    if let Some(n) = hb.named.iter().find(|n| n.ssf2_key == *k) {
+                        match self.named_in_box(n, v)? { Some(t) => set.push(format!("{}: {t}", n.fm_field)), None => { self.gaps.insert(format!("writes its box's {k} by a name worked out as it runs, which may be any")); } }
+                        continue
+                    }
+                    if let Some(s) = hb.stun.iter().find(|s| s.ssf2_key == *k) {
+                        // (0 leaves the hitstun beside it, or the box's own)
+                        let (t, _) = self.expr(v)?;
+                        match t.parse::<f64>() {
+                            Ok(n) if n > 0.0 => { set.retain(|x: &String| !x.starts_with(&format!("{}: ", s.fm_field))); set.push(format!("{}: {}", s.fm_field, number(n * s.frames))); }
+                            Ok(_) => {}
+                            Err(_) => { self.gaps.insert(format!("writes its box's {k} worked out as it runs")); }
+                        }
+                        continue
+                    }
+                    // (several that share one engine field: the first of them it states)
+                    let share: Vec<&crate::mappings::HitboxFlag> = hb.flags.iter().filter(|f| hb.flags.iter().any(|g| g.ssf2_key == *k && g.fm_field == f.fm_field)).collect();
+                    if share.len() > 1 {
+                        let field = format!("{}: ", share[0].fm_field);
+                        if set.iter().any(|x| x.starts_with(&field)) { continue }
+                        let (mut picks, mut last) = (String::new(), None);
+                        for f in &share {
+                            let Some(v) = named(&f.ssf2_key) else { continue };
+                            match literal(v).as_deref() {
+                                Some("false" | "0" | "null") => {}
+                                Some(_) => { last = Some(f.value.clone()); break }
+                                None => picks.push_str(&format!("{} == true ? {} : ", paren(&self.expr(v)?.0), f.value)),
+                            }
+                        }
+                        set.push(format!("{field}{picks}{}", last.or_else(|| share[0].otherwise.clone()).unwrap_or_else(|| "null".into())));
+                        continue
+                    }
                     if let Some(flag) = hb.flags.iter().find(|f| f.ssf2_key == *k) {
                         let on = match literal(v).as_deref() { Some("true") => true, Some("false" | "0" | "null") => false, Some(n) if n.parse::<f64>().is_ok() => true, _ => { self.gaps.insert(format!("writes box flag {k} worked out as it runs")); continue } };
                         if on == flag.when { set.push(format!("{}: {}", flag.fm_field, flag.value)); }
@@ -7155,6 +7296,8 @@ impl<'o, 'a> Writer<'o, 'a> {
             }
             // its attack's stats written as it plays
             ("updateAnimationStats" | "updateAttackStats", [Expr::Object(pairs)]) => self.attack_stats(pairs),
+            // (the attack it hits as: its boxes', or one of its own where it has none)
+            ("getAnimationStat" | "getAttackStat", [Expr::Str(k)]) if k == "atk_id" => Ok(("(self.getHitboxStats(0) == null ? Engine.makeUid() : self.getHitboxStats(0).attackId)".into(), Ty::Num)),
             ("getAnimationStat" | "getAttackStat", [Expr::Str(k)]) => {
                 block(self, "attack");
                 self.stat_keys.insert(k.clone());
@@ -7454,6 +7597,7 @@ self.playFrameLabel({})", quote(f))); }
                 }
                 continue;
             }
+            if k == "atk_id" { let (v, _) = self.expr(v)?; after.push(attack_id_set("self", &v)); continue; }
             // (a value its code works out to a number that does not change is that number)
             let n = match lit(v) { Some(n) => Some(n), None if table.maps(k) => self.expr(v)?.0.parse().ok(), None => None };
             match n {
@@ -7564,6 +7708,8 @@ self.playFrameLabel({})", quote(f))); }
             let opt = format!("{{,{i}}}");
             if t.contains(&opt) { t = t.replace(&opt, &if i < args.len() { format!(", {{{i}}}") } else { String::new() }); }
         }
+        // (and one with what it is where the call leaves it off, `{1=0}`)
+        t = crate::re!(r"\{(\d)=([^}]*)\}").replace_all(&t, |c: &regex::Captures| if c[1].parse::<usize>().is_ok_and(|i| i < args.len()) { format!("{{{}}}", &c[1]) } else { c[2].to_string() }).into_owned();
         for (i, a) in args.iter().enumerate() {
             if t.contains(&format!("{{t{i}}}")) {
                 let tv = self.test(a)?;
@@ -7755,7 +7901,7 @@ self.playFrameLabel({})", quote(f))); }
     /// a `native_calls.jsonc` `projectile_stats` row's code for the value `v`
     fn stat_code(&self, t: &str, v: &str) -> String {
         fold(&t.replace("{v}", &paren(v)).replace("{size}", &number(self.o.size))
-            .replace("{speed}", &number(self.o.speed)).replace("{accel}", &number(self.o.accel)))
+            .replace("{speed}", &number(self.o.speed)).replace("{accel}", &number(self.o.accel)).replace("!false", "true").replace("!true", "false"))
     }
 
     /// the container a stat of its own is kept in (one this engine has no counterpart for), from
@@ -8158,14 +8304,18 @@ self.playFrameLabel({})", quote(f))); }
     }
 
     /// the note of the effects of its own art its code keeps (`own_art`)
+    /// the effects of its own art a name worked out as it runs can be
+    fn effects_named(&self, e: &Expr) -> Vec<String> {
+        let shapes = self.shapes(e, &self.body, 0);
+        self.o.effect_names.iter().filter(|n| !(shapes.as_ref().is_some_and(|s| !s.iter().any(|(a, b)| if b.is_empty() && !a.is_empty() { *n == a || (n.starts_with(a.as_str()) && !self.o.effect_names.contains(a)) } else { n.starts_with(a.as_str()) && n.ends_with(b.as_str()) })))).cloned().collect()
+    }
+
     /// the animation the art of an effect named as it runs plays, where every name it can be is one
     /// of its own effects and they all play one of the same name
     fn art_named(&self, e: &Expr) -> Option<String> {
         if !self.o.effect_inners.is_empty() || !self.o.effect_code.is_empty() || takes_power(self.o.model, self.o.runtime) { return None }
-        let shapes = self.shapes(e, &self.body, 0);
         let mut anims: BTreeSet<String> = BTreeSet::new();
-        for n in &self.o.effect_names {
-            if shapes.as_ref().is_some_and(|s| !s.iter().any(|(a, b)| if b.is_empty() && !a.is_empty() { n == a || (n.starts_with(a.as_str()) && !self.o.effect_names.contains(a)) } else { n.starts_with(a.as_str()) && n.ends_with(b.as_str()) })) { continue }
+        for n in &self.effects_named(e) {
             let Some((stats, _)) = (self.o.effect)(n) else { continue };
             anims.insert(stats.strip_prefix(&format!("spriteContent: self.getResource().getContent({}), animation: \"", quote(n)))?.strip_suffix('"')?.to_string());
         }
@@ -9018,9 +9168,17 @@ fn box_index(e: &Expr) -> Result<String, String> {
     }
 }
 
+/// a true-or-false box stat read back from the engine field a box states it in (`flags`, where a box
+/// can go back to the other of the two)
+fn flag_read(b: &str, k: &str) -> Option<String> {
+    let f = crate::mappings::character_hitbox_stats().flags.iter().find(|f| f.ssf2_key == k && f.otherwise.is_some())?;
+    Some(if f.value == "true" || f.value == "false" { format!("({b}.{} {} false)", f.fm_field, if f.when == (f.value == "false") { "==" } else { "!=" }) } else { format!("({b}.{} == {})", f.fm_field, f.value) })
+}
+
 /// a source box stat as this engine's field, and the factor it is scaled by on the way out
 pub(super) fn hitbox_field(k: &str) -> Result<(String, Option<f64>), String> {
     let hb = crate::mappings::character_hitbox_stats();
+    if let Some(s) = hb.same.iter().find(|s| s.ssf2_key == k) { return Ok((s.fm_field.clone(), None)) }
     let f = hb.fields.iter().find(|f| f.ssf2_keys.iter().any(|x| x == k)).ok_or_else(|| format!("names box stat {k}, which this engine has none of"))?;
     // (one counted in frames: the source's frames, and the one this engine counts the freeze from, each two here)
     if f.isframe {
@@ -9171,6 +9329,40 @@ pub(super) fn number(n: f64) -> String {
     if n.fract() == 0.0 && n.abs() < 1e15 { return format!("{}", n as i64) }
     let s = format!("{n}");
     s
+}
+
+/// the box stats a projectile's or an item's own rules judge a hit by (`fighter_rules.hx`), which its
+/// boxes' metadata carries
+pub(crate) const OBJECT_BOX_RULES: [&str; 4] = ["camShake", "hurtSelf", "hurtSelfShield", "meteorSFX"];
+
+/// the attack an object hits as, put on each of its boxes
+fn attack_id_set(who: &str, v: &str) -> String {
+    format!("for (box in 0...16) if ({who}.getHitboxStats(box) != null) {who}.updateHitboxStats(box, {{ attackId: {v} }})")
+}
+
+/// an effect's stats as the name a box gives it: its content and the animation it plays
+/// (`"private::id.effect#anim"`), or the engine's own effect
+pub(crate) fn hit_effect(stats: &str) -> Option<String> {
+    let c = crate::re!(r#"^spriteContent: (.*?), animation: ("[^"]*"|GlobalVfx\.\w+)"#).captures(stats)?;
+    Some(if c[2].starts_with('"') { format!("{} + {}", &c[1], c[2].replacen('"', "\"#", 1)) } else { c[2].to_string() })
+}
+
+/// whether a body takes a clip off its parent whatever the game does: outright, or by a test of
+/// nothing but what is on the display list
+fn taken_off(body: &[Stmt]) -> bool {
+    body.iter().any(|s| match s {
+        Stmt::Expr(Expr::Call(f, _)) => matches!(&**f, Expr::Member(_, m) if m == "removeChild"),
+        Stmt::If(test, then, _) => {
+            let mut listed = true;
+            crate::model::ast::walk_exprs(std::slice::from_ref(&Stmt::Expr(test.clone())), &mut |e| match e {
+                Expr::Call(..) | Expr::Local(_) => listed = false,
+                Expr::Member(_, n) | Expr::Name(n) if !matches!(n.as_str(), "parent" | "root" | "stage") => listed = false,
+                _ => {}
+            });
+            listed && taken_off(then)
+        }
+        _ => false,
+    })
 }
 
 /// whether a value written out may be worked out twice: it asks nothing and changes nothing

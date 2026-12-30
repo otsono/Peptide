@@ -839,7 +839,7 @@ the source states about each, never by how a name is spelled:
 | the head picture | the fighter's stats name it as `thumbnail`; a package that names none has no picture |
 | an effect | the package's code asks for it (`SourceModel::names_written`), and it is none of the above, not the fighter's own art and holds no `stance` |
 
-the code asks for a clip by a string it writes whole (an `attachEffect` name, an `effect_id` or
+the code asks for a clip by a string it writes whole (an `attachEffect` name, an `effect_id` of its own or
 `trailEffect` in its attack and projectile data, a name handed to a helper), by making one of its
 class (`new Border()`), or by a name it builds onto a beginning it writes (`"points" + n` asks for
 every clip whose name starts `points`). the main class's registrations and a fighter's own stats

@@ -32,13 +32,13 @@
     "absorbable", "angle", "attackId", "attackRatio", "attackStrength", "baseKnockback",
     "bodyX", "bodyY", "buryTimeBase", "buryTimeScaling", "buryType", "cameraShakeType",
     "canParrySteal", "damage", "directionalInfluence", "disabled", "element",
-    "entityHitConditions", "flinch", "forceTumbleFall", "hitEffectOverride",
+    "entityHitConditions", "flinch", "forceTumbleFall", "freezeType", "hitEffectOverride",
     "hitSoundOverride", "hitSoundOverrideArray", "hitstop", "hitstopMultiplier",
     "hitstopNudgeMultiplier", "hitstopOffset", "hitstun", "index", "jabResetType",
     "knockbackCap", "knockbackCapDelay", "knockbackGrowth", "limb",
     "maxChargeDamageMultiplier", "metadata", "owner", "physicsHitConditions", "rawAngle",
     "rawDamage", "reflectable", "reverse", "reversibleAngle", "selfHitstop",
-    "selfHitstopOffset", "shieldDamageMultiplier", "shieldable", "shieldstunMultiplier",
+    "selfHitstopOffset", "shieldDamageMultiplier", "shieldHitstop", "shieldable", "shieldstunMultiplier",
     "stackKnockback", "tumbleType", "weightDependentKnockback"
   ],
 
@@ -66,7 +66,35 @@
     { "ssf2_key": "hasEffect",         "when": false, "fm_field": "flinch",               "value": "false", "otherwise": "true" },
     // a box that charging does not make hit harder: its most charged hit is its own damage. written
     // on every box that states it, as it does nothing on a move that does not charge
-    { "ssf2_key": "ignoreChargeDamage", "when": true, "fm_field": "maxChargeDamageMultiplier", "value": "1" }
+    { "ssf2_key": "ignoreChargeDamage", "when": true, "fm_field": "maxChargeDamageMultiplier", "value": "1" },
+    // what a hit is made of. a box that states several is the first of them here, as it is there
+    // (its aura is this engine's nearest: magic)
+    { "ssf2_key": "shock",    "when": true, "fm_field": "element", "value": "AttackElement.ELECTRIC", "otherwise": "AttackElement.NORMAL" },
+    { "ssf2_key": "burn",     "when": true, "fm_field": "element", "value": "AttackElement.FIRE",     "otherwise": "AttackElement.NORMAL" },
+    { "ssf2_key": "darkness", "when": true, "fm_field": "element", "value": "AttackElement.DARKNESS", "otherwise": "AttackElement.NORMAL" },
+    { "ssf2_key": "aura",     "when": true, "fm_field": "element", "value": "AttackElement.MAGIC",    "otherwise": "AttackElement.NORMAL" }
+  ],
+
+  // a stat both engines state the same way, under two names: written as it stands
+  "same": [
+    { "ssf2_key": "reversableAngle", "fm_field": "reversibleAngle" },
+    { "ssf2_key": "atk_id",          "fm_field": "attackId" }
+  ],
+
+  // what a hit is heard and seen as, by name: a sound (`sound`), an effect (`effect`). one the box
+  // states as none, or leaves out, makes none (`#n/a`), as the source's does. an effect is brought
+  // only where the package has its own: one of the game's is this engine's own hit effect
+  "named": [
+    { "ssf2_key": "effectSound", "fm_field": "hitSoundOverride",  "what": "sound" },
+    { "ssf2_key": "effect_id",   "fm_field": "hitEffectOverride", "what": "effect" }
+  ],
+
+  // a count of the source's frames the one it hits cannot act for (`stun`), or is held where it was
+  // hit for (`paralysis`): this engine's hitstun and hitstop, two of its frames to one. 0 leaves
+  // the field as it is
+  "stun": [
+    { "ssf2_key": "stun",      "fm_field": "hitstun", "frames": 2 },
+    { "ssf2_key": "paralysis", "fm_field": "hitstop", "frames": 2 }
   ],
 
   // A box that buries a foe on the ground: `ssf2_key` above 0 is the frames it holds one of no damage,
@@ -76,17 +104,39 @@
 
   // (`shieldDamage`, an amount, is written as the engine's `shieldDamageMultiplier`, a share of the
   // damage: mappings.rs `shield_share`. the box's metadata keeps the amount, which code reads back)
+  // a box's stats this engine has no field for. the box's metadata carries the ones the project's
+  // code reads back, and the ones a rule judges a hit by (native_fighter.rs `BOX_RULES`: a camera
+  // shake, a box that hits its own owner, a sound for a downward hit)
   "no_counterpart": [
-    "camShake", "priority", "hurtSelf", "hurtSelfShield",
-    "paralysis", "shieldDamage", "shock", "effectSound",
+    "camShake", "priority", "hurtSelf", "hurtSelfShield", "meteorSFX",
+    "shieldDamage",
     // the engine has no armor of its own for a hit to state it goes through
     "bypassHeavyArmor", "bypassSuperArmor"
   ],
 
-  // What a box states with no field, flag or rule of its own that leaves no gap: read with the angle
-  // (`reversableAngle`), or left to this engine on every hit (which of two hits wins, and the effect and
-  // sound a hit makes). Any other it states is said in the object's gaps.
-  "unsaid": ["reversableAngle", "priority", "chargedPriority", "effect_id", "effectSound"],
+  // what a box states that is nothing here, and is not said in the object's gaps: which of two hits
+  // wins (this engine weighs them its own way), and a knockback stacked at any time, which this
+  // engine's always is
+  "unsaid": ["priority", "ignoreKnockbackStackingTimer"],
+
+  // the stats the source's boxes have. it passes over any other a box is written with (a name
+  // misspelled, or in another case), so nothing is lost by leaving one out
+  "ssf2_stats": [
+    "absorb_damage", "allowTurboInterrupt", "atk_id", "attackRatio", "aura", "burn", "bypassEnemies",
+    "bypassGrabbed", "bypassHeavyArmor", "bypassItems", "bypassLaunchResistance", "bypassNonGrabbed",
+    "bypassNonLatched", "bypassProjectiles", "bypassShield", "bypassSuperArmor", "camShake", "canDI",
+    "charge_damageMultiplier", "charge_kbMultiplier", "chargetime", "chargetime_max", "damage",
+    "darkness", "direction", "disableHurtFallOff", "disableHurtSound", "disableLastHitUpdate", "dizzy",
+    "dizzySelf", "effectSound", "effect_id", "egg", "forceTumbleFall", "frame", "freeze", "hasEffect",
+    "hitLag", "hitStun", "hitStunProjectile", "hurtSelf", "hurtSelfShield", "id", "ignoreChargeDamage",
+    "ignoreKnockbackStackingTimer", "isAirAttack", "isForward", "isThrow", "kbConstant", "metadata",
+    "meteorBounce", "meteorSFX", "onlyAffectsAir", "onlyAffectsFall", "onlyAffectsGround",
+    "otherPlayerID", "owner", "paralysis", "pitfall", "player_id", "poison", "poisonInterval",
+    "poisonLength", "power", "priority", "rebound", "reversableAngle", "reverse_character",
+    "reverse_item", "reverse_projectile", "sdiDistance", "selfHitStun", "shieldDamage", "shieldSound",
+    "shieldStunMultiplier", "shock", "sizeStatus", "sleep", "stackKnockback", "staleMultiplier", "stun",
+    "stunSelf", "team_id", "weightKB", "xloc", "yloc"
+  ],
 
   "fields": [
     { "fm_field": "damage",          "ssf2_keys": ["damage"] },
