@@ -1178,7 +1178,7 @@ pub fn write_box_meta(stats: &std::path::Path, boxes: &BoxMeta) -> anyhow::Resul
     let of = |t: &BTreeMap<String, BTreeMap<u32, String>>, anim: &str, n: u32| t.get(anim).and_then(|per| per.get(&(n + 1))).cloned();
     fill_boxes(stats, &|anim, n| {
         let meta = of(&boxes.metadata, anim, n).map(|m| format!("metadata: {m}"));
-        of(&boxes.named, anim, n).into_iter().chain(meta).collect()
+        of(&boxes.named, anim, n).into_iter().filter(|f| !f.is_empty()).chain(meta).collect()
     })
 }
 

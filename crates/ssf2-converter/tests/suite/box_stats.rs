@@ -239,7 +239,7 @@ fn a_hit_is_heard_and_seen_as_it_names() {
         f.sounds = vec![("boxer_thud".into(), test_content::tone(300.0, 0.03))];
         f.effects = vec![("star".into(), 3)];
         f.attacks = [("a", ", effectSound: \"boxer_thud\", effect_id: \"boxer_star\""), ("a_forward_tilt", ", effectSound: \"boxer_thud\", effect_id: \"effect_hit1\""), ("a_up_tilt", ", effect_id: null"),
-            ("a_down", ", effectSound: \"tune_track\", meteorSFX: \"tune_track\""), ("a_air", ", meteorSFX: \"boxer_thud\"")]
+            ("a_down", ", effectSound: \"tune_track\", effect_id: \"effect_hit1\", meteorSFX: \"tune_track\""), ("a_air", ", meteorSFX: \"boxer_thud\"")]
             .iter().map(|(l, m)| format!("{l}: {}", of(m))).collect::<Vec<_>>().join(", ");
         f.moves.retain(|m| !["a", "a_forward_tilt", "a_up_tilt", "a_down", "a_air"].contains(&m.label.as_str()));
         f.moves.extend(["a", "a_forward_tilt", "a_up_tilt", "a_down", "a_air"].map(|l| Move::new(l, 6).boxed("attackBox", [10.0, -36.0, 34.0, -20.0], 2, 4).coded(5, "self.endAttack();")));
@@ -254,6 +254,8 @@ fn a_hit_is_heard_and_seen_as_it_names() {
     assert!(!line("tilt_down").contains("SoundOverride") && !line("tilt_down").contains("meteorSFX"), "{}", line("tilt_down"));
     assert!(line("aerial_neutral").contains("meteorSFX: \"boxer_thud\""), "{}", line("aerial_neutral"));
     assert!(!p.has("boxer/library/audio/tune_track.wav"));
+    // (a hit that names only the game's keeps its list whole)
+    assert!(!text.contains("{ ,") && !text.contains(", ,"), "{text}");
     assert!(line("tilt_up").contains("hitSoundOverride: \"#n/a\"") && line("tilt_up").contains("hitEffectOverride: \"#n/a\""), "{}", line("tilt_up"));
     let write = frames(&p, "boxer/library/entities/Boxer.entity", "jab1").into_iter().map(|(_, c)| c).find(|c| c.contains("updateHitboxStats(")).unwrap();
     assert!(write.contains("hitEffectOverride: null") && write.contains("hitSoundOverride: \"#n/a\""), "{write}");
