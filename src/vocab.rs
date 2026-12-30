@@ -155,6 +155,8 @@ const HOST_TO_SSF2_BITS: &[(u32, u32)] = &[
     (0x800, 1 << 2), // taunt  → TAUNT
     // strong: SSF2 has no such button and smashes on a direction pressed with attack
     (0x400000, 1 << 5), // strong → BUTTON2 (SSF2's A)
+    // the right stick → the C-stick, which smashes the way it is pushed
+    (0x2000, 1 << 18), (0x4000, 1 << 17), (0x8000, 1 << 16), (0x10000, 1 << 15),
 ];
 
 // SSF2 has no dash BUTTON: it dashes on a double-tap of the direction, where Fraymakers has a

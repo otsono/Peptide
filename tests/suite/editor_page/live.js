@@ -30,5 +30,5 @@ same([tests(['character', 'stage']), tests([], 'hero'), tests(['music', 'stage']
 // the loop names the animation it plays, and nothing where it plays none
 T.liveMove='effects/Main::idle'; assert.strictEqual(ctx.liveLoops(), 'idle'); T.liveHandOnly=true; assert.strictEqual(ctx.liveLoops(), ''); T.liveHandOnly=false; T.liveKind='assist'; assert.strictEqual(ctx.liveLoops(), '');
 
-// both shoulder buttons are the grab there
-same(ctx.window.keys.filter(k=>/[LR]B/.test(k[2])), [['grab', [], 'LB, RB']]);
+// a controller's shoulder buttons are apart: one grabs, the other is strong, as the right stick is
+same(ctx.window.keys.filter(k=>/[LR]B/.test(k[2])), [['grab', [], 'RB'], ['strong', [], 'LB, right stick']]);
