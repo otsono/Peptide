@@ -752,6 +752,25 @@ pub fn live_hold(mask: u32) { LIVE_MASK.store(mask, std::sync::atomic::Ordering:
 /// each goes to the game's own keyboard, so its controls and the player's bindings make of it what they would
 static LIVE_KEYS: std::sync::Mutex<Vec<(u32, u32, bool)>> = std::sync::Mutex::new(Vec::new());
 
+const DIRECTIONS: u32 = 0xF;
+/// a controller's right stick: up, down, left and right, in the order of the directions
+const RIGHT_STICK: u32 = DIRECTIONS << 13;
+const STRONG: u32 = 0x400000;
+
+/// a controller's controls as Fraymakers takes them from here: its right stick is a strong attack the way it is pushed
+/// (on its own the control does nothing unless the game reads the stick itself)
+fn pad_fm(mask: u32) -> u32 {
+    match (mask & RIGHT_STICK) >> 13 { 0 => mask, way => mask & !(RIGHT_STICK | DIRECTIONS) | STRONG | way }
+}
+
+/// the same as the session names SSF2's: its grab is the one called action, and strong with a direction held is its right
+/// stick's (attack pressed with one already held is a tilt there)
+fn pad_ssf2(mask: u32) -> u32 {
+    let held = mask & !(0x40 | 0x400) | if mask & 0x400 != 0 { 0x40 } else { 0 };
+    if mask & 0x40 == 0 { return held; }
+    match [4, 8, 1, 2].into_iter().find(|way| mask & way != 0) { Some(way) => held & !DIRECTIONS | way << 13, None => held | STRONG }
+}
+
 /// a key pressed or let go on the game played by hand: its code, and 1 or 2 for the left or right one of a pair.
 pub fn live_key(code: u32, location: u32, down: bool) {
     if let Ok(mut q) = LIVE_KEYS.lock() { q.push((code, location, down)); }
@@ -1001,7 +1020,7 @@ impl LiveGame for Fraymakers {
         link.ticks(2)?;
         playing(link)
     }
-    fn hold(&self, link: &mut Link, mask: u32) -> Result<(), String> { link.say(&format!("tvMe = {mask}; 1")).map(|_| ()) }
+    fn hold(&self, link: &mut Link, mask: u32) -> Result<(), String> { link.say(&format!("tvMe = {}; 1", pad_fm(mask))).map(|_| ()) }
     fn key(&self, link: &mut Link, code: u32, location: u32, down: bool) -> Result<(), String> { link.say(&format!("tvKey({code}, {location}, {down})")).map(|_| ()) }
     fn show(&self, link: &mut Link, told: &mut Told) -> Result<(), String> {
         use std::sync::atomic::Ordering;
@@ -1328,11 +1347,9 @@ impl LiveGame for Ssf2 {
     fn spell(&self, project_dir: &Path, name: &str) -> String {
         crate::ssf2_target::ssf2_label_in(&[crate::places::at(project_dir, "conversion_stats.json")], name).unwrap_or_else(|| name.to_string())
     }
-    // (its grab is the control the session calls action)
     fn hold(&self, link: &mut Link, mask: u32) -> Result<(), String> {
         // (nothing held hands the fighter back to its own controller, and so to the keyboard)
-        let mask = if mask & 0x400 != 0 { (mask & !0x400) | 0x40 } else { mask };
-        self.ask(link, &format!("if (p0 != null) tvHold({}); 1", crate::vocab::fm_mask_to_ssf2(mask))).map(|_| ())
+        self.ask(link, &format!("if (p0 != null) tvHold({}); 1", crate::vocab::fm_mask_to_ssf2(pad_ssf2(mask)))).map(|_| ())
     }
     fn key(&self, link: &mut Link, code: u32, location: u32, down: bool) -> Result<(), String> {
         self.ask(link, &format!("tvKey({code}, {location}, {down})")).map(|_| ())
@@ -2073,6 +2090,19 @@ mod tests {
         assert_eq!(written_changes(&was, &said("// hero's 2 boxes\n{ a: { hitbox1: { damage: 9, direction: -40, effect_id: \"hit 2\" } } }", 1)), None);
         assert_eq!(written_changes(&was, &said("// hero's 2 boxes\n{ a: { hitbox0: { damage: 9, power: 1, direction: -40, effect_id: \"hit 2\" } } }", 1)), None);
         assert_eq!(written_changes(&was, &said(was["a.as"]["text"].as_str().unwrap(), 2)), None);
+    }
+
+    #[test]
+    fn a_controllers_right_stick_and_strong_button_are_each_games_own() {
+        let ssf2 = |mask| crate::vocab::fm_mask_to_ssf2(pad_ssf2(mask));
+        // up, down, left, right of the stick, the last with the left one held the other way
+        for (stick, fm, c) in [(0x2000, 1, 18), (0x4000, 2, 17), (0x8000, 4, 16), (0x10000, 8, 15)] {
+            assert_eq!((pad_fm(stick), ssf2(stick)), (STRONG | fm, 1 << c));
+        }
+        assert_eq!(pad_fm(0x10000 | 4), STRONG | 8);
+        assert_eq!([0x18, 0x40, 0x400].map(pad_fm), [0x18, 0x40, 0x400]);
+        // strong is not grab in SSF2, and smashes the way that is held
+        assert_eq!([0x400, 0x40, 0x48, 0x41].map(ssf2), [1 << 4, 1 << 5, 1 << 15, 1 << 18]);
     }
 
     /// a package changed past its boxes, or anything put in beside it, takes a new SSF2: the game reads both as it starts

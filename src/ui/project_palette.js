@@ -2007,7 +2007,7 @@
   // (a key goes to the game's own keyboard as it is pressed and let go, so the game's controls and the player's bindings
   // in it decide what it does; a controller is read here, as the same controls)
   const LIVE={ keys:{}, map:null, own:false, pad:0, sent:0, on:false, away:false };
-  const LIVE_KEYS=[["keyboard", ["Game Controls"], ""], ["move", [], "stick, d-pad"], ["attack", [], "A"], ["special", [], "B"], ["jump", [], "X, Y"], ["shield", [], "triggers"], ["grab", [], "RB"], ["strong", [], "LB"]];
+  const LIVE_KEYS=[["keyboard", ["Game Controls"], ""], ["move", [], "stick, d-pad"], ["attack", [], "A"], ["special", [], "B"], ["jump", [], "X, Y"], ["shield", [], "triggers"], ["grab", [], "RB"], ["strong", [], "LB, right stick"]];
   function liveUp(){ return !!TRAIL.liveOn&&TRAIL.liveState==="ready"&&!LIVE.away&&$("screen-trail").classList.contains("active")&&!document.querySelector(".overlay.show, #ctx, #ask, #cmdk"); }
   function liveTyping(){ const a=document.activeElement; return !!a&&(a.tagName==="TEXTAREA"||a.isContentEditable||(a.tagName==="INPUT"&&!/^(checkbox|radio|button|submit|range|color|file)$/.test(a.type))); }
   function liveKey(code, down){ const k=LIVE.keys[code]; if(!k) return; ipcSend("@@trail:live-key:"+(down?1:0)+":"+k.k+":"+k.l); }
@@ -2022,7 +2022,8 @@
   function livePad(){               // the first controller's sticks and buttons, as the same controls
     let m=0; const pads=navigator.getGamepads?navigator.getGamepads():[]; for(let i=0;i<pads.length;i++){ const p=pads[i]; if(!p||!p.connected) continue; const b=n=>!!(p.buttons[n]&&p.buttons[n].pressed), ax=n=>p.axes[n]||0; if(LIVE.map) return livePadMapped(LIVE.map, b, ax);
       if(ax(1)<-0.5||b(12)) m|=1; if(ax(1)>0.5||b(13)) m|=2; if(ax(0)<-0.5||b(14)) m|=4; if(ax(0)>0.5||b(15)) m|=8;
-      if(b(0)) m|=0x10; if(b(1)) m|=0x20; if(b(2)||b(3)) m|=0x80; if(b(6)||b(7)) m|=0x100; if(b(5)) m|=0x400; if(b(4)) m|=0x40; break; }
+      if(b(0)) m|=0x10; if(b(1)) m|=0x20; if(b(2)||b(3)) m|=0x80; if(b(6)||b(7)) m|=0x100; if(b(5)) m|=0x400; if(b(4)) m|=0x40;
+      const x=ax(2), y=ax(3); if(Math.max(Math.abs(x), Math.abs(y))>0.5) m|=Math.abs(x)>Math.abs(y)?(x<0?0x8000:0x10000):(y<0?0x2000:0x4000); break; }
     return m;
   }
   function livePadUsed(){ return [...(navigator.getGamepads?navigator.getGamepads():[])].some(p=>p&&p.connected&&(p.buttons.some(b=>b.pressed)||p.axes.slice(0, 4).some(a=>Math.abs(a)>0.5))); }
