@@ -72,6 +72,27 @@ function darkenStage(on) {
 	}
 }
 
+// ---- flashScreen
+// a white sheet over the screen that fades, over 20 of the source's frames or at once (`false`). a
+// look only: nothing a rollback puts back
+function flashScreen(slow) {
+	// (the sheet: the middle of a hit's flash, white and larger than the screen)
+	var sheet = Sprite.create("global::vfx.vfx");
+	sheet.currentAnimation = GlobalVfx.HEAVY_NORMAL_HIT;
+	sheet.currentFrame = 3;
+	sheet.x = 320; sheet.y = 180;
+	sheet.scaleX = 400; sheet.scaleY = 400;
+	var white = new SolidColorShader();
+	white.color = 0xffffffff;
+	sheet.addShader(white);
+	match.getCamera().getForegroundContainer().addChild(sheet);
+	var frames = slow == false ? 2 : 40;
+	match.addTimer(1, frames, function() {
+		sheet.alpha -= 1 / frames;
+		if (sheet.alpha < 0.001) sheet.dispose();
+	});
+}
+
 // ---- stanceLabelOf
 // the label another object's clip is on, as its own script publishes it (null for none)
 function stanceLabelOf(o) {

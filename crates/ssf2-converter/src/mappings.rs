@@ -198,10 +198,35 @@ pub struct HitboxStatsMapping {
     /// A source box's true-or-false field stated under an engine field (see hitbox_stats.jsonc).
     #[serde(default)]
     pub flags: Vec<HitboxFlag>,
+    /// A stat both engines state the same way, under two names (see hitbox_stats.jsonc).
+    #[serde(default)]
+    pub same: Vec<HitboxSame>,
+    /// What a hit is heard and seen as, by name (see hitbox_stats.jsonc).
+    #[serde(default)]
+    pub named: Vec<HitboxNamed>,
+    /// How long a box keeps the one it hits from acting (see hitbox_stats.jsonc).
+    #[serde(default)]
+    pub stun: Vec<HitboxStun>,
+    /// The stats the source's boxes have: any other a box is written with does nothing there.
+    #[serde(default)]
+    pub ssf2_stats: Vec<String>,
     /// How a box buries a foe on the ground (see hitbox_stats.jsonc).
     #[serde(default)]
     pub bury: Option<Bury>,
 }
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HitboxSame { pub ssf2_key: String, pub fm_field: String }
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HitboxNamed { pub ssf2_key: String, pub fm_field: String, pub what: Named }
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Named { Sound, Effect }
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HitboxStun { pub ssf2_key: String, pub fm_field: String, pub frames: f64 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Bury {
@@ -235,12 +260,25 @@ impl HitboxStatsMapping {
     /// the engine fields a source box's flags give it, as `(field, value as written)`, with what a
     /// shield takes from it and how long it buries a foe where the box states those
     pub fn flag_fields(&self, raw: &std::collections::BTreeMap<String, f64>) -> Vec<(String, String)> {
-        self.flags.iter()
-            .filter(|f| raw.get(f.ssf2_key.as_str()).is_some_and(|v| (*v != 0.0) == f.when))
-            .map(|f| (f.fm_field.clone(), f.value.clone()))
+        let mut on: Vec<(String, String)> = Vec::new();
+        for f in self.flags.iter().filter(|f| raw.get(f.ssf2_key.as_str()).is_some_and(|v| (*v != 0.0) == f.when)) {
+            // (the first of several that name one field)
+            if !on.iter().any(|(k, _)| *k == f.fm_field) { on.push((f.fm_field.clone(), f.value.clone())); }
+        }
+        on.into_iter()
+            .chain(self.stun.iter().filter_map(|s| raw.get(s.ssf2_key.as_str()).filter(|v| **v > 0.0).map(|v| (s.fm_field.clone(), crate::haxe_gen::fmt_num(v * s.frames)))))
             .chain(raw.get("shieldDamage").zip(raw.get("damage")).and_then(|(s, d)| Self::shield_share(*s, *d))
                 .map(|m| ("shieldDamageMultiplier".to_string(), crate::haxe_gen::fmt_num(m))))
             .chain(self.bury.iter().flat_map(|b| raw.get(b.ssf2_key.as_str()).filter(|v| **v > 0.0).map(|v| b.fields(*v)).unwrap_or_default())).collect()
+    }
+
+    /// whether the box's metadata is where a stat of the source's is read back from: one this engine
+    /// has no field for, or one it takes under a name of its own
+    pub fn kept(&self, k: &str) -> bool { self.no_counterpart.iter().any(|x| x == k) || self.named.iter().any(|n| n.ssf2_key == k) }
+
+    /// whether a stat a box is written with is nothing here: one the source passes over, or `unsaid`
+    pub fn nothing(&self, k: &str) -> bool {
+        self.unsaid.iter().any(|u| u == k) || !self.ssf2_stats.iter().any(|s| s == k) && !self.fields.iter().any(|f| f.ssf2_keys.iter().any(|s| s == k))
     }
 
     /// what a shield takes from a hit that states it (`shieldDamage`, 0 or more), as the share of its

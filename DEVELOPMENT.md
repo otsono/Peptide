@@ -2238,7 +2238,9 @@ is used by `entity_gen` (character hitboxes), `haxe_gen`
 (`generate_projectile_hitbox_stats`), and `extractor::convert_hitboxes`
 (single source of truth across the codebase).
 
-`flags` gives a true-or-false stat an engine field and value. a stat in `no_counterpart` goes into the
+`flags` gives a true-or-false stat an engine field and value, `same` a stat both state alike, `named` a hit's
+sound and effect (an effect only where the package has its own: one of the game's is the engine's own), `stun`
+a count of frames that is a field here, and `ssf2_stats` lists the stats the source's boxes have (any other does nothing there). a stat in `no_counterpart` goes into the
 box's metadata, which code reads back; a write of one, or of a stat no table names, is a gap in
 `port_report.json`, and so is one declared with a value (not `false`, 0 or -1), unless `unsaid` lists it:
 those lose nothing a player would miss. attacks (`runtime/attack_stats.jsonc`, whose `elsewhere` names what other

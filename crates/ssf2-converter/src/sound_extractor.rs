@@ -543,7 +543,7 @@ pub fn symbol_names_in_movie(data: &[u8]) -> Vec<String> {
 pub fn sound_ids_named_in(code: &str) -> Vec<String> {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| {
-        regex::Regex::new(r#"(?:playSound|AudioClip\.play)\(\s*"([^"]+)""#).expect("sound id regex")
+        regex::Regex::new(r#"(?:(?:playSound|AudioClip\.play)\(|\b(?:effectSound|meteorSFX):)\s*"([^"]+)""#).expect("sound id regex")
     });
     re.captures_iter(code).map(|c| c[1].to_string()).collect()
 }

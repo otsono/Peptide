@@ -571,7 +571,8 @@ fn stage_census(src: &SourceModel, runtime: &Runtime, class: &str, sym: u16, pie
     for (n, cls, _) in &cams { if classes.iter().any(|k| &k.name == cls) { parts_of.insert(cls.clone(), n.clone()); } }
     let none = |_: &str| -> Option<String> { None };
     let no_stat = |_: &str| -> Option<(String, String)> { None };
-    let no_effect = |_: &str| -> Option<(String, Option<u32>)> { None };
+    // (the engine's own effects, by the names the source has for them)
+    let no_effect = |name: &str| crate::mappings::api_commands().global_vfx_map.get(name).map(|c| (format!("spriteContent: \"global::vfx.vfx\", animation: GlobalVfx.{c}"), None));
     let no_fired = |_: &str| -> Option<(String, [f64; 4], Option<String>)> { None };
     let no_store = |_: &str| false;
     let no_anim = |_: &str| -> Option<String> { None };
@@ -840,7 +841,8 @@ fn native_object(src: &SourceModel, runtime: &Runtime, dir: &Path, row: &ObjectR
         frames_of.entry(format!("#{}", p.sym)).or_default().push((p.fm_name.clone(), p.from, p.frames));
     }
     let no_stat = |_: &str| -> Option<(String, String)> { None };
-    let no_effect = |_: &str| -> Option<(String, Option<u32>)> { None };
+    // (the engine's own effects, by the names the source has for them)
+    let no_effect = |name: &str| crate::mappings::api_commands().global_vfx_map.get(name).map(|c| (format!("spriteContent: \"global::vfx.vfx\", animation: GlobalVfx.{c}"), None));
     // a projectile its stage declares, by the name its code fires it under: its content (the fired
     // name, as the stage's package registers it), its offset and its launch
     let no_fired = |name: &str| -> Option<(String, [f64; 4], Option<String>)> {

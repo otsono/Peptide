@@ -62,6 +62,9 @@ pub struct Facts {
     pub boxes_written: Names,
     /// every name a record is written with, in place or a field at a time
     pub record_keys: BTreeSet<String>,
+    /// what any record is given under the names a hit is heard and seen as (`hitbox_stats.jsonc`
+    /// `named`): `(stat, name)`
+    pub hits_named: BTreeSet<(String, String)>,
     /// the labels code sends another object's clip to, by the class whose code does (none: worked
     /// out as it runs)
     pub jumps: BTreeSet<(String, Option<String>)>,
@@ -99,6 +102,9 @@ impl Facts {
     /// whether any code writes a box's stat: a record worked out as it runs has it where some record
     /// is written with it
     pub fn writes_box(&self, k: &str) -> bool { self.boxes_written.named.contains(k) || (self.boxes_written.any && self.record_keys.contains(k)) }
+
+    /// whether any code reads a box's stat, of a box it asks or of the one an event tells of
+    pub fn reads_box(&self, k: &str) -> bool { self.boxes_read.has(k) || self.gets.contains(k) }
 
     /// (`other`: the shared names set to anything but a record)
     fn read(&mut self, c: &ClassModel, other: &mut BTreeSet<String>) {
@@ -142,15 +148,27 @@ impl Facts {
                         _ => {}
                     }
                 }
-                Expr::Object(kv) => for (k, _) in kv { if let Expr::Str(k) = k { self.record_keys.insert(k.clone()); } },
+                Expr::Object(kv) => for (k, v) in kv { if let Expr::Str(k) = k { self.record_keys.insert(k.clone()); self.named(k, v); } },
                 Expr::Member(o, n) if !me(o) => { self.gets.insert(n.clone()); }
                 Expr::Index(o, n) if !me(o) => if let Expr::Str(n) = &**n { self.gets.insert(n.clone()); },
                 Expr::Assign(p, _) => if let Place::Member(o, n) | Place::Index(o, Expr::Str(n)) = &**p { if !me(o) { self.sets.insert(n.clone()); } },
                 _ => {}
             });
-            assigned(body, &mut |p, _| if let Place::Member(o, n) | Place::Index(o, Expr::Str(n)) = p { self.record_keys.insert(n.clone()); if !me(o) { self.sets.insert(n.clone()); } });
+            assigned(body, &mut |p, v| if let Place::Member(o, n) | Place::Index(o, Expr::Str(n)) = p { self.record_keys.insert(n.clone()); self.named(n, v); if !me(o) { self.sets.insert(n.clone()); } });
         }
     }
+
+    fn named(&mut self, k: &str, v: &Expr) {
+        if let Expr::Str(v) = v { if !v.is_empty() && crate::mappings::character_hitbox_stats().named.iter().any(|n| n.ssf2_key == k) { self.hits_named.insert((k.into(), v.clone())); } }
+    }
+}
+
+/// the sounds and the effects the boxes of a package's code name their hits by, by the stat each is
+/// under: `(stat, name)`
+pub fn hits_named<'a>(classes: impl IntoIterator<Item = &'a ClassModel>) -> BTreeSet<(String, String)> {
+    let mut f = Facts::default();
+    for c in classes { for body in bodies(c) { walk_exprs(body, &mut |e| if let Expr::Object(kv) = e { for (k, v) in kv { if let Expr::Str(k) = k { f.named(k, v); } } }); } }
+    f.hits_named
 }
 
 fn bodies(c: &ClassModel) -> impl Iterator<Item = &Vec<Stmt>> {

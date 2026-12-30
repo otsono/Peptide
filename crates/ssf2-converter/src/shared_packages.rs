@@ -75,6 +75,18 @@ pub fn note_missing(what: Option<&str>) {
     }
 }
 
+/// The effects every package on this machine was searched for and none has.
+static NOWHERE: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Note the effects no package has, once the game's were all searched (without the game, nothing is known of them).
+pub fn note_nowhere<'a>(names: impl Iterator<Item = &'a String>) {
+    if data_dir().is_none() { return }
+    if let Ok(mut g) = NOWHERE.lock() { g.extend(names.cloned()); }
+}
+
+/// Whether no package on this machine has an effect.
+pub fn nowhere(name: &str) -> bool { NOWHERE.lock().is_ok_and(|g| g.contains(name)) }
+
 /// Note a file beside the content being converted that gave it something.
 pub fn note_neighbour(file: &Path) {
     if let Ok(mut g) = MISSING.lock() { if !g.neighbours.iter().any(|f| f == file) { g.neighbours.push(file.to_path_buf()) } }

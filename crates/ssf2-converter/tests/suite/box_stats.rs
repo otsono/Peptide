@@ -78,20 +78,21 @@ fn states(file: &str, anim: &str, field: &str, want: Option<&str>) {
 fn it_leaves_nothing_out() { assert_eq!(gaps(boxer(), "boxer"), Vec::<String>::new()); }
 
 /// a stat an attack, a box or a shot declares that nothing here takes is said, with how many declare
-/// it; one declared as nothing (0, false), and one with no counterpart to miss (`unsaid`), are not
+/// it; one declared as nothing (0, false), one with no counterpart to miss (`unsaid`), and one the
+/// source's boxes have none of either (`zap`), are not
 #[test]
 fn a_declared_stat_nothing_takes_is_said() {
     let of = |more: &str| format!("{{ damage: 8, direction: 45, power: 40, kbConstant: 60, priority: 3{more} }}");
     let boxer = Fighter::hero().edit(|f| {
         (f.id, f.display) = ("boxer".into(), "Boxer".into());
-        f.attacks = format!("a: {{ newStat: 5, offStat: false, attackBoxes: {{ attackBox: {} }} }}, a_air: {{ attackBoxes: {{ attackBox: {} }} }}", of(", zap: 30, novelty: 0"), of(", zap: 20"));
+        f.attacks = format!("a: {{ newStat: 5, offStat: false, attackBoxes: {{ attackBox: {} }} }}, a_air: {{ attackBoxes: {{ attackBox: {} }} }}", of(", bypassItems: true, zap: 30, poison: 0"), of(", bypassItems: true"));
         f.shots = vec![Shot { name: "shot".into(), frames: 3, class: None, stats: format!("width: 12, height: 12, time_max: 60, xspeed: 9, yspeed: 0, gravity: 0, wobble: 4, attack_idle: {{ attackBoxes: {{ attackBox: {} }} }}", of("")) }];
         f.of("b").code[0].1 = "self.fireProjectile(\"boxer_shot\", 20, -28);".into();
     });
     let p = Project::convert(&[("boxer", &boxer.package())], |_| {});
     // (the sound its clip plays is in no package here)
-    assert_eq!(gaps(&p, "boxer").into_iter().filter(|g| g.starts_with("declares")).collect::<Vec<_>>(), ["declares newStat on 1 of its attacks, which nothing here takes", "declares zap on 2 of its boxes, which this engine keeps none of", "declares wobble, which nothing here takes"]);
-    assert_eq!(p.summary.left_out, ["declares newStat on 1 of its attacks, which nothing here takes", "declares zap on 2 of its boxes, which Fraymakers keeps none of", "declares wobble, which nothing here takes (boxer_shot)"]);
+    assert_eq!(gaps(&p, "boxer").into_iter().filter(|g| g.starts_with("declares")).collect::<Vec<_>>(), ["declares bypassItems on 2 of its boxes, which this engine keeps none of", "declares newStat on 1 of its attacks, which nothing here takes", "declares wobble, which nothing here takes"]);
+    assert_eq!(p.summary.left_out, ["declares bypassItems on 2 of its boxes, which Fraymakers keeps none of", "declares newStat on 1 of its attacks, which nothing here takes", "declares wobble, which nothing here takes (boxer_shot)"]);
 }
 
 /// a box that states what a shield takes gives it as a share of its damage; one that states none
@@ -178,8 +179,8 @@ fn a_box_states_that_charging_leaves_it_be() {
 /// a stat written that this engine has none of is said
 #[test]
 fn a_stat_with_no_counterpart_is_said() {
-    let p = Project::convert(&[("crafty", &crate::crafty::package("self.updateAttackBoxStats(1, { damage: 4, camShake: 3, paralysis: 5 });"))], |_| {});
-    assert_eq!(gaps(&p, "crafty"), ["writes its box's camShake, which this engine keeps none of", "writes its box's paralysis, which this engine keeps none of"]);
+    let p = Project::convert(&[("crafty", &crate::crafty::package("self.updateAttackBoxStats(1, { damage: 4, bypassItems: true });"))], |_| {});
+    assert_eq!(gaps(&p, "crafty"), ["writes its box's bypassItems, which this engine keeps none of"]);
 }
 
 /// what a write gives the box of crafty's jab, which states none of these, and the gaps it leaves
@@ -225,5 +226,67 @@ fn a_rule_two_moves_share_keeps_what_either_states() {
         });
         let script = Project::convert(&[("boxer", &package)], |_| {}).text("boxer/library/scripts/Boxer/Script.hx");
         assert!(script.contains("s.shieldDamageMultiplier = "), "{one} states it: {script}");
+    }
+}
+
+/// a hit is heard as the sound it names and seen as the package's own effect; one of the game's effects
+/// is this engine's own (nothing written), and none is none
+#[test]
+fn a_hit_is_heard_and_seen_as_it_names() {
+    let of = |more: &str| format!("{{ attackBoxes: {{ attackBox: {{ damage: 8, direction: 45, power: 40, kbConstant: 60{more} }} }} }}");
+    let p = Project::convert(&[("boxer", &Fighter::hero().edit(|f| {
+        (f.id, f.display) = ("boxer".into(), "Boxer".into());
+        f.sounds = vec![("boxer_thud".into(), test_content::tone(300.0, 0.03))];
+        f.effects = vec![("star".into(), 3)];
+        f.attacks = [("a", ", effectSound: \"boxer_thud\", effect_id: \"boxer_star\""), ("a_forward_tilt", ", effectSound: \"boxer_thud\", effect_id: \"effect_hit1\""), ("a_up_tilt", ", effect_id: null")]
+            .iter().map(|(l, m)| format!("{l}: {}", of(m))).collect::<Vec<_>>().join(", ");
+        f.moves.retain(|m| !["a", "a_forward_tilt", "a_up_tilt"].contains(&m.label.as_str()));
+        f.moves.extend(["a", "a_forward_tilt", "a_up_tilt"].map(|l| Move::new(l, 6).boxed("attackBox", [10.0, -36.0, 34.0, -20.0], 2, 4).coded(5, "self.endAttack();")));
+        f.of("a").code.push((3, "self.updateAttackBoxStats(1, { effect_id: \"effect_hit2\", effectSound: null });".into()));
+    }).package())], |_| {});
+    let text = p.text("boxer/library/scripts/Boxer/HitboxStats.hx");
+    let line = |anim: &str| text.lines().skip_while(|l| l.trim() != format!("{anim}: {{")).nth(1).unwrap_or_else(|| panic!("no {anim} in\n{text}"));
+    let (sound, effect) = ("hitSoundOverride: self.getResource().getContent(\"boxer_thud\")", "hitEffectOverride: self.getResource().getContent(\"boxer_star\") + \"#active\"");
+    assert!(line("jab1").contains(sound) && line("jab1").contains(effect), "{}", line("jab1"));
+    assert!(line("tilt_forward").contains(sound) && !line("tilt_forward").contains("hitEffectOverride"), "{}", line("tilt_forward"));
+    assert!(line("tilt_up").contains("hitSoundOverride: \"#n/a\"") && line("tilt_up").contains("hitEffectOverride: \"#n/a\""), "{}", line("tilt_up"));
+    let write = frames(&p, "boxer/library/entities/Boxer.entity", "jab1").into_iter().map(|(_, c)| c).find(|c| c.contains("updateHitboxStats(")).unwrap();
+    assert!(write.contains("hitEffectOverride: null") && write.contains("hitSoundOverride: \"#n/a\""), "{write}");
+    assert_eq!(gaps(&p, "boxer"), Vec::<String>::new());
+}
+
+/// what a hit is made of, how long it holds the one it hits, and what the fighter's rules do with it
+#[test]
+fn a_write_states_what_the_engine_has_for_it() {
+    for (write, want) in [
+        ("{ burn: true }", "{ element: AttackElement.FIRE }"), ("{ shock: true, burn: true }", "{ element: AttackElement.ELECTRIC }"), ("{ burn: false }", "{ element: AttackElement.NORMAL }"),
+        ("{ stun: 20 }", "{ hitstun: 40 }"), ("{ stun: 0, damage: 4 }", "{ damage: 4 }"), ("{ paralysis: 15, damage: 4 }", "{ damage: 4, hitstop: 30 }"),
+        ("{ reversableAngle: false }", "{ reversibleAngle: false }"),
+    ] {
+        let (code, gaps) = jab(&format!("self.updateAttackBoxStats(1, {write});"));
+        assert_eq!((code.as_str(), gaps), (format!("self.updateHitboxStats(0, {want});").as_str(), vec![]), "{write}");
+    }
+    let p = Project::convert(&[("crafty", &crate::crafty::package("self.updateAttackBoxStats(1, { camShake: 3, priority: 4 });"))], |_| {});
+    let code = frames(&p, "crafty/library/entities/Crafty.entity", "jab1").remove(0).1;
+    assert!(code.contains("updateMetadata({ camShake: 3") && !code.contains("priority"), "{code}");
+    assert!(p.text("crafty/library/scripts/Crafty/Script.hx").contains("GameObjectEvent.HIT_DEALT, shakeBoxHit"));
+    assert_eq!(gaps(&p, "crafty"), Vec::<String>::new());
+}
+
+/// calls that are one of this engine's: the pose of a held foe, the final smash's meter, the room
+/// the camera keeps, the screen's flash and an effect put behind the fighter
+#[test]
+fn a_fighters_calls_are_the_engines() {
+    for (call, want) in [
+        ("self.forceGrabbedHurtFrame(\"downed\");", "if (self.getAllGrabbedFoes() != null) for (foe in self.getAllGrabbedFoes()) foe.playAnimation(\"crash_loop\");"),
+        ("self.setFinalMeter(0);", "self.setAssistCharge(0);"),
+        ("self.setCamBoxSize(100, 200);", "self.updateGameObjectStats({ cameraBoxWidth: 130, cameraBoxHeight: 260, cameraBoxOffsetX: 0, cameraBoxOffsetY: 0 });"),
+        ("SSF2API.getCamera().lightFlash();", "flashScreen(true);"), ("SSF2API.getCamera().lightFlash(false);", "flashScreen(false);"),
+        ("var fx:* = self.attachEffect(\"crafty_spark\");\nSSF2API.getStage().getMidground().swapChildren(self.getMC(), fx);", ".sendBehind(self);"),
+    ] {
+        let p = Project::convert(&[("crafty", &crate::crafty::package(call))], |_| {});
+        let code = frames(&p, "crafty/library/entities/Crafty.entity", "jab1").remove(0).1;
+        assert!(code.contains(want), "{call}\n{code}");
+        assert_eq!(gaps(&p, "crafty"), Vec::<String>::new(), "{call}");
     }
 }

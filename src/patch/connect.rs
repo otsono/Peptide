@@ -192,7 +192,7 @@ pub(crate) fn connect_edit(
     let bytes_getstring = require_fn(code, "getString", Some("haxe.io.Bytes"))?;
     let str_split = require_fn(code, "split", Some("String"))?;
     let space_g = add_string_const(code, " ");
-    let buf_cap_idx = add_int(code, 512);
+    let buf_cap_idx = add_int(code, 16384);
     let cfg = load_match_settings();
     eprintln!(
         "match-settings: lives={} time={} teamDamage={} itemFrequency={} hazards={} (FM applies lives/time/items/teamAttack/hazards; damage/size floats are SSF2-only)",
@@ -1532,7 +1532,7 @@ pub(crate) fn connect_edit(
     // whose onComplete is Main.onLoaded. We signal READY from onLoaded instead, after
     // required content is loaded but before launchScreen builds the Title.)
     let _ = ready_g;
-    // allocate the line-command buffer once (haxe.io.Bytes.alloc(512))
+    // allocate the line-command buffer once (haxe.io.Bytes.alloc): a line longer than it holds ends the game
     ops.push(Opcode::Int { dst: rr(16), ptr: RefInt(buf_cap_idx) });
     ops.push(Opcode::Call1 { dst: rr(51), fun: RefFun(bytes_alloc), arg0: rr(16) });
     ops.push(Opcode::SetGlobal { global: RefGlobal(g_buf), src: rr(51) });

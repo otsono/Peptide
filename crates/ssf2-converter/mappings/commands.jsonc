@@ -462,8 +462,7 @@
     { "from": "hasEffect:", "to": "flinch:" },
     // SSF2 fields with no clear FM mapping (left alone — surface as
     // compile errors so the modder fixes per-site): aura, burn, shock,
-    // paralysis, pitfall (would need FM `element` enum), camShake,
-    // chargedPriority, hasEffect, ignoreChargeDamage, meteorBounce,
+    // pitfall, hasEffect, ignoreChargeDamage, meteorBounce,
     // onlyAffectsGround, shieldDamage, stackKnockback.
     // (`priority` was confirmed unnecessary and is DROPPED in regex_replacements.)
   ],
@@ -932,14 +931,14 @@
     { "pattern": "bypassShield:\\s*false",
       "replacement": "shieldable: true",
       "note": "SSF2 bypassShield -> FM shieldable (stated the other way round)" },
-    // The source turns knockback stacking off by telling the hit to ignore the timer that
-    // does it; the engine states the same thing the other way round, as stacking itself.
+    // (a hit that ignores the stacking timer stacks at any time, and one that does not still
+    // stacks: this engine's own stacking either way)
     { "pattern": "ignoreKnockbackStackingTimer:\\s*true",
-      "replacement": "stackKnockback: false",
-      "note": "SSF2 ignore-stacking-timer -> FM stackKnockback (stated the other way round)" },
+      "replacement": "stackKnockback: true",
+      "note": "SSF2 ignore-stacking-timer -> FM stackKnockback" },
     { "pattern": "ignoreKnockbackStackingTimer:\\s*false",
       "replacement": "stackKnockback: true",
-      "note": "SSF2 ignore-stacking-timer -> FM stackKnockback (stated the other way round)" },
+      "note": "SSF2 ignore-stacking-timer -> FM stackKnockback" },
     { "pattern": "__truthy\\(parent\\)",
       "replacement": "true",
       "note": "SSF2 display-list check -> an object whose script is running is in play" },

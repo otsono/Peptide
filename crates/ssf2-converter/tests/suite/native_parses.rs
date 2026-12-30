@@ -52,7 +52,7 @@ fn native_scripts_name_only_what_is_there() {
     let mut bad: Vec<String> = pieces.iter().flat_map(|(at, _, all)| faults(all, &outside).into_iter().map(move |f| format!("{at}: {f}"))).collect();
     // and the rows that call them, with a value where each argument goes
     let rows: serde_json::Value = serde_json::from_str(&ssf2_converter::mappings::strip_jsonc(include_str!("../../runtime/native_calls.jsonc"))).unwrap();
-    let (left_off, given) = (regex::Regex::new(r"\{,\w+\}").unwrap(), regex::Regex::new(r"\{\w+\}").unwrap());
+    let (left_off, given) = (regex::Regex::new(r"\{,\w+\}").unwrap(), regex::Regex::new(r"\{\w+(=[^{}]*)?\}").unwrap());
     for (name, row) in rows.as_object().unwrap() {
         let Some(code) = row["code"].as_str().or(row.as_str()).filter(|c| !c.is_empty()) else { continue };
         let code = given.replace_all(&left_off.replace_all(code, ", null"), "self").into_owned() + ";";

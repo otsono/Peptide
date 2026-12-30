@@ -102,6 +102,39 @@ function poisonFoe(e) {
 	self.addTimer(Std.int(m.poisonInterval * 2), Std.int(m.poisonLength / m.poisonInterval), function() { if (!foe.isDisposed() && foe.exports.__poison == dose) foe.addDamage(m.poison); }, { persistent: true });
 }
 
+// ---- shake_boxes
+// a hit shakes the camera as hard as its box says
+function shakeBoxHit(e) {
+	var m = e.data.hitboxStats == null ? null : e.data.hitboxStats.metadata;
+	if (m != null && m.camShake > 0) match.getCamera().shake(m.camShake);
+}
+
+// ---- meteor_boxes
+// a hit that sends a foe in the air down makes its box's sound for that
+function meteorBoxHit(e) {
+	var stats = e.data.hitboxStats;
+	if (stats == null || stats.metadata == null || stats.metadata.meteorSFX == null || e.data.foe.isOnFloor()) return;
+	var angle = (stats.angle % 360 + 360) % 360;
+	if (angle >= 200 && angle <= 340) AudioClip.play(self.getResource().getContent(stats.metadata.meteorSFX));
+}
+
+// ---- own_hits
+// a box that hits the fighter it came from too (this engine's pass through them), once an attack
+var struckOwner = self.makeInt(-1);
+function strikeOwner() {
+	var owner = self.getRootOwner();
+	if (owner == null || owner.isDisposed()) return;
+	var i = 0;
+	while (self.getHitboxStats(i) != null && (self.getHitboxStats(i).metadata == null || self.getHitboxStats(i).metadata.hurtSelf != true)) i++;
+	var stats = self.getHitboxStats(i);
+	if (stats == null || stats.attackId == struckOwner.get()) return;
+	if (owner.inStateGroup(CStateGroup.SHIELD) && stats.metadata.hurtSelfShield != true) return;
+	var met = self.hitTestEntity(owner, CollisionBoxType.HIT, CollisionBoxType.HURT);
+	if (met == null || met.length == 0) return;
+	struckOwner.set(stats.attackId);
+	self.attemptHit(owner, stats, met[0]);
+}
+
 // ---- refresh
 // the timer that has its attack hit again
 var refreshTimer = self.makeInt(-1);

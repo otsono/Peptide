@@ -20,6 +20,7 @@ pub fn bare(code: &str) -> String {
 const ALSO: &[&[&str]] = &[
     &["angleDifference", "calculateSpeed", "calculateXVelocity", "calculateYVelocity", "getDistance", "modulo", "toDegrees", "toRadians"], // Math
     &["getHitboxStats", "syncHitboxStats"], // GameObject
+    &["makeUid"], // Engine
     &["create", "lineSegmentsIntersect"], // Point, Sprite, Container
     // the language's own
     &["StringMap", "ObjectMap", "filter", "insert", "isOfType"],

@@ -3,7 +3,7 @@
 //
 // a row is the call on the engine object it is asked of: `{self}` that object (`self`, or the
 // variable holding the owner), `{0}`, `{1}` ... its arguments (`{,1}` one the call may leave off,
-// written after a comma where it passes one), `{size}` `{speed}` `{accel}` the
+// written after a comma where it passes one, `{1=0}` one that is `0` where it does), `{size}` `{speed}` `{accel}` the
 // units the source's numbers are scaled by. a row is a string, or an object with the `code` and
 // what its value is (`returns`: bool, number, string, object, or record for one whose fields its
 // code reads plainly, a rectangle or a palette), which a test of it needs to know, and the block
@@ -164,8 +164,14 @@
   "bringBehind": "{self}.sendBehind({0})",
   "bringInFront": "{self}.bringInFront({0})",
   "swapDepthGrabbed": "if ({self}.getAllGrabbedFoes() != null && {self}.getAllGrabbedFoes().length > 0) { if ({0} == true) {self}.bringInFront({self}.getAllGrabbedFoes()[0]); else {self}.sendBehind({self}.getAllGrabbedFoes()[0]); }",
-  // the one it holds shows one of its own poses, by label (its own script's jump)
-  "grabbedHurtFrame": { "code": "", "gap": "grabbedHurtFrame: the pose of the one it holds" },
+  // the one it holds shows a pose of being hurt, by the label each fighter's clip has it under: this
+  // engine's animation for it (one written out; `hurt_poses`)
+  "grabbedHurtFrame": { "code": "", "gap": "grabbedHurtFrame: the pose of the one it holds, by a label worked out as it runs" },
+  "hurt_poses": {
+    "hurt1": "hurt_light_middle", "hurt2": "hurt_light_low", "hurt3": "hurt_light_high", "hurt4": "hurt_medium",
+    // (standing dazed, lying down, curled up, turning over in the air)
+    "faint": "hurt_medium", "downed": "crash_loop", "ball": "tumble", "spin": "tumble"
+  },
   // not ported: an effect or clip moved in the drawing order of the stage (this engine draws an
   // effect on the layer it was made on)
   "pushEffectBehind": { "code": "", "gap": "pushEffectBehind: an effect moved behind it after it is made" },
@@ -229,6 +235,9 @@
     "max_gravity": "terminalVelocity: {v} * {speed}",
     "maxgravity": "terminalVelocity: {v} * {speed}",
     "ghost": "ghost: {v}",
+    "canBePushed": "immovable: !{v}",
+    // (only the source's computer players look at it)
+    "dangerous": "",
     // (kept by the item handler, runtime/native/item.hx: a statement, `;` ended)
     "canPickup": "pickupOn.set({v});",
     // its life while free, from when it was made: two engine frames to a source frame
@@ -402,7 +411,7 @@
   "PeptideAPI.addTimedCameraTarget": { "code": "camPart(match.getCamera(), {0}, {1})", "helper": "camPart" },
   "PeptideAPI.removeTimedCameraTarget": { "code": "camPartGone(match.getCamera(), {0})", "helper": "camPart" },
   "PeptideAPI.deleteTimedCameraTarget": { "code": "camPartGone(match.getCamera(), {0})", "helper": "camPart" },
-  "PeptideAPI.lightFlash": { "code": "", "gap": "lightFlash: the screen's flash" },
+  "PeptideAPI.lightFlash": { "code": "flashScreen({0=true})", "helper": "flashScreen" },
   // a fighter's match record: this engine keeps its lives and damage, not the source's score
   "getMatchStatistics": { "code": "matchStats({self})", "helper": "matchStats", "returns": "record" },
   // a fighter's costume's colours by its name: no costume table here
@@ -636,17 +645,19 @@
   "camUnfocus": "match.getCamera().deleteTimedTarget({self})",
   "dispose": "null",
   "endFinalCutscene": "null",
-  "lightFlash": { "code": "null", "gap": "lightFlash: the screen's flash" },
+  "lightFlash": { "code": "flashScreen({0=true})", "helper": "flashScreen" },
   // an item lying free within its reach taken up, as a press would take it up: whether one was
   "pickupItem": {"code": "pickUpNear({self})", "helper": "pickUpNear", "returns": "bool"},
   "playCpuInputs": "null",
   "removeStageFocus": {"code": "stageFocus(0)", "helper": "stageFocus"},
   "resetCpuInputs": "null",
-  "setCamBoxSize": { "code": "null", "gap": "setCamBoxSize: the room the camera keeps around it" },
+  // the room the camera keeps around it: its width and height, and how far off its middle that is
+  "setCamBoxSize": "{self}.updateGameObjectStats({ cameraBoxWidth: {0} * {size}, cameraBoxHeight: {1} * {size}, cameraBoxOffsetX: {2=0} * {size}, cameraBoxOffsetY: {3=0} * {size} })",
   "setAccelFriction": {"code": "null", "returns": "object", "gap": "setAccelFriction: a surface's own friction"},
   "setDecelFriction": {"code": "null", "returns": "object", "gap": "setDecelFriction: a surface's own friction"},
   "setCpuQueue": "null",
-  "setFinalMeter": { "code": "null", "gap": "setFinalMeter: a final smash meter set by code" },
+  // the meter a final smash fills from: this engine's assist charge, full at 1 as it is
+  "setFinalMeter": "{self}.setAssistCharge({0})",
   "setMode": "null",
   // the camera framing the whole stage for a while (in the source's frames), its fighters
   // not followed (`CameraMode.STAGE`), then going back to them

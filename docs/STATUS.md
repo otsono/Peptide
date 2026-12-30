@@ -1156,8 +1156,7 @@ measured live afterwards, against what the source's own arithmetic says each lau
     `hitTestGroundBetweenPoints`, `homeTowardsTarget`, `inUpperLeftWarningBounds`,
     `isEqual`.
   - **hitbox/attack stat fields still with no FM mapping**, surfaced as compile/runtime
-    "invalid stat" for per-site fixing: `camShake`, `chargedPriority`, `ignoreChargeDamage`,
-    `meteorBounce`, `onlyAffectsGround` (the text pipeline's; a fighter's own box stats are in the
+    "invalid stat" for per-site fixing: `ignoreChargeDamage`, `meteorBounce`, `onlyAffectsGround` (the text pipeline's; a fighter's own box stats are in the
     table under "what a box states beside its launch"). `stackKnockback` is actually a real FM
     `HitboxStatsProps` field (same name) so it passes through fine, not a gap. NB: the
     "Invalid hitbox stat" check fires only when a hitbox is ACTIVE in-engine, so an eval
@@ -1753,7 +1752,7 @@ The deepest-verified character, and the shape of what "1:1" means for any of the
 | animation lengths | every one of 164 exactly 2.00x the source range it was sliced from |
 | hitbox windows | every source animation's active box-frames exactly doubled |
 | character stats | physics matches the simulated SSF2 ground truth; the DEFAULT collision body, roll and air-dodge speeds come from what mario declares |
-| hitbox stats | every field this engine accepts is emitted; `priority`, `camShake` and a refresh rate are refused BY NAME, so they have no counterpart |
+| hitbox stats | every field this engine accepts is emitted; a camera shake, a hit on its own owner and a downward hit's sound are done by the fighter's script; `priority` is dropped |
 | frame scripts | 931 live lines, 0 decompiler gaps, 0 script errors driving 20 moves live |
 | sounds | 16 of the 21 he names but does not carry come from shared packages; 5 are in no package at all |
 | effects | the one he names but does not carry is borrowed from the package that defines it |
