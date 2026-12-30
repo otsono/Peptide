@@ -10,6 +10,13 @@ fn what_the_page_shows_of_a_shape_is_what_it_saves() {
     node::run([root.join("tests/suite/editor_page/shapes.js"), root.into()]);
 }
 
+/// a flip and an align put pictures and boxes where they should be, between tweened keyframes too, and are saved
+#[test]
+fn flipped_and_aligned_keyframes_are_where_the_page_shows_them() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    node::run([root.join("tests/suite/editor_page/placed.js"), root.into()]);
+}
+
 /// what an export or Live leaves out is said, files changed on disk go to the match, and only the settings Live uses are offered
 #[test]
 fn what_live_and_an_export_leave_out_is_said() {

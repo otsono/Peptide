@@ -11,7 +11,7 @@ Object.assign(ctx, { window:{ addEventListener(){} }, document:{ addEventListene
   edRebuild:move=>move.layers.forEach(l=>{ let at=0; l.keyframes.forEach(k=>{ k.start=at; at+=k.length; }); }) });
 ctx.peerAny=()=>false; vm.createContext(ctx);
 vm.runInContext([text.script_editor, line(text.editor, 'const ED_AS3_HIT=', '};'), line(text.editor, 'const ED_BOXES=', '];'), line(text.project_palette, 'const SND=', '} };'),
-  ...['edUid', 'edPristine', 'edTouch', 'edShaped', 'edLayerOf', 'edLayerAdd', 'edLayerDuplicate', 'edKeyInsert', 'edBlank', 'edStarts', 'edLayerMenu', 'edKeyAt', 'edFind', 'edBoxPrefix', 'edBoxName', 'edOwnSym', 'edSet', 'edHitFind', 'edHitStats', 'edHitWrite', 'edHitSet', 'frameDoc', 'codeKeep'].map(n=>grab(text.editor, n)),
+  ...['edUid', 'edPristine', 'edTouch', 'edShaped', 'edLayerOf', 'edLayerAdd', 'edLayerDuplicate', 'edKeyInsert', 'edBlank', 'edStarts', 'edLayerMenu', 'edKeyAt', 'edFind', 'edBoxPrefix', 'edBoxName', 'edOwnSym', 'edPut', 'edSet', 'edHitFind', 'edHitStats', 'edHitWrite', 'edHitSet', 'frameDoc', 'codeKeep'].map(n=>grab(text.editor, n)),
   ...['sndLang', 'edScriptLang', 'sndLine', 'edKeyAtFrame', 'edSoundCode', 'edSoundTold', 'edSoundAdd', 'edSoundRemove', 'edSoundMove', 'edEntityBatch'].map(n=>grab(text.project_palette, n))].join('\n;'), ctx);
 const T=ctx.TRAIL, STATS='library/HitboxStats.hx', plays=id=>'AudioClip.play(self.getResource().getContent("'+id+'"));\n', key=(id, length, more)=>Object.assign({ id:id, start:0, length:length, symbol:null, name:null, code:null, tweened:false, pluginMetadata:{} }, more);
 const open=layers=>{ Object.assign(ctx.ED, { ops:{}, shapes:{}, orig:{}, sel:null }); T.edits={}; T.docs={ [STATS]:'{\n\tjab: {\n\t\thitbox0: { damage: 7, angle: 40, note: [1, 2] }\n\t}\n}\n' };

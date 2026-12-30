@@ -367,6 +367,52 @@ pub fn spots(kept: &Images) -> Vec<crate::box_map::Spot> {
     }).collect()
 }
 
+/// where a clip placed inside an animation's own clip has every picture shown through it changed alike on a
+/// frame (mirrored with the whole animation, or moved together), what its placement takes there. by entity,
+/// animation, engine frame and the placement's depth
+fn lifts<'a>(kept: &'a Images, ents: &HashMap<&str, Ent>, spaces: &HashMap<(&'a str, &'a str), BTreeMap<usize, (u16, u16, Affine)>>) -> HashMap<(&'a str, &'a str, usize, u16), Affine> {
+    let mut out = HashMap::new();
+    for (&(entity, anim), at) in spaces {
+        let Some(e) = ents.get(entity) else { continue };
+        let on: Vec<(&Kept, Vec<Option<(String, Pose)>>)> = kept.layers.iter().filter(|k| k.entity == entity && k.anims.iter().any(|a| a == anim)).map(|k| (k, e.timeline(&k.read.layer).0)).collect();
+        for i in 0..on.iter().map(|(k, _)| k.was.len()).max().unwrap_or(0) {
+            // (by placement: the clip it places, and the matrix each picture through it would give it. none: not alike)
+            let mut through: BTreeMap<u16, (u16, Option<Affine>)> = BTreeMap::new();
+            let mut elsewhere: BTreeSet<u16> = BTreeSet::new();
+            for (k, line) in &on {
+                let step = k.step.max(1);
+                let r = i / step;
+                let Some(w) = k.was.get(i).cloned().flatten() else { continue };
+                let src = k.read.frames.get(r).copied().flatten();
+                let pieces = k.read.pieces.get(&r);
+                let clips: BTreeSet<u16> = src.iter().map(|s| s.clip).chain(pieces.into_iter().flat_map(|(_, p)| p.iter().map(|s| s.clip))).collect();
+                let Some(v) = k.read.via.get(r).copied().flatten() else { elsewhere.extend(clips); continue };
+                // (pieces that are placements on the animation's own clip are moved there)
+                if clips.iter().all(|c| *c == v.clip) { continue }
+                // (a frame with no picture straight on the animation's clip is where the frames about it are, which agree)
+                let (before, after) = (at.range(..=i - i % step).next_back(), at.range(i - i % step..).next());
+                let own = before.or(after).zip(after.or(before)).filter(|((_, a), (_, b))| a.0 == v.clip && b.0 == v.clip && a.2.iter().zip(&b.2).all(|(x, y)| (x - y).abs() < 2e-2)).map(|((_, a), _)| a.2);
+                let inner = match (src, pieces) {
+                    (Some(s), _) => clip_space(&s, &w),
+                    (None, Some((all, _))) => k.read.piece_at.get(&r).and_then(|p| p.first()).or(Some(all)).and_then(|a| Some(then(a, &inverse(&drawn(&w.1))?))),
+                    _ => None,
+                };
+                let to = (|| {
+                    let n = line.get(i).cloned().flatten().filter(|n| n.0 == w.0 && !same(n, &w))?;
+                    Some(then(&own?, &then(&then(&drawn(&n.1), &inverse(&drawn(&w.1))?), &inverse(&inner?)?)))
+                })().filter(|_| clips.len() == 1 && !clips.contains(&v.clip) && !k.read.held.contains(&r));
+                let clip = clips.first().copied().unwrap_or_default();
+                through.entry(v.depth).and_modify(|(c, was)| {
+                    let alike = was.zip(to).is_some_and(|(a, b)| a.iter().zip(&b).enumerate().all(|(i, (x, y))| (x - y).abs() <= if i < 4 { 2e-3 } else { 5e-2 }));
+                    if *c != clip || !alike { *was = None; }
+                }).or_insert((clip, to));
+            }
+            for (depth, (clip, to)) in through { if let Some(m) = to.filter(|_| !elsewhere.contains(&clip)) { out.insert((entity, anim, i, depth), m); } }
+        }
+    }
+    out
+}
+
 /// one plan with the copies `forks` made: the edits that come through a placement placing a copy
 /// are the copy's. what it gives back too: the copies it wants made
 fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<String, Painter>, forks: &BTreeMap<(u16, u16, u16), u16>, fresh: &[crate::box_map::Fresh]) -> Result<(Plan, BTreeSet<(u16, u16, u16)>)> {
@@ -398,6 +444,7 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
         let at = spaces.entry((f.entity.as_str(), f.anim.as_str())).or_default();
         for i in 0..f.frames { at.entry(i * f.step).or_insert((f.clip, f.from + i as u16, f.space)); }
     }
+    let lifted = lifts(kept, &ents, &spaces);
     let mut want = |key: (u16, u16, String), change: Option<Change>, by: String, edited: bool, via: Option<Stack>, plan: &mut Plan| {
         match set.get(&key) {
             Some((other, who, true, was)) if edited && !match (other, &change) { (Some(a), Some(b)) => a.alike(b), (a, b) => a == b } => match (via, was) {
@@ -480,6 +527,17 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
                         if nested { inside.insert(s.clip); }
                     }
                     None => unfaded += 1,
+                }
+            }
+            // (every picture shown through one placement of a clip changed alike: that placement is moved, and
+            // the clip is as it was)
+            if let (true, Some(v)) = (edited, k.read.via.get(i / step).copied().flatten()) {
+                if let Some(matrix) = k.anims.iter().find_map(|a| lifted.get(&(k.entity.as_str(), a.as_str(), i, v.depth))) {
+                    want((v.clip, v.frame, format!("d{}", v.depth)), Some(Change::Move { clip: v.clip, depth: v.depth, frame: v.frame, matrix: *matrix }), by.clone(), true, None, &mut plan);
+                    let held = src.into_iter().chain(k.read.pieces.get(&(i / step)).into_iter().flat_map(|(_, p)| p.iter().copied()));
+                    for s in held { want((s.clip, s.frame, format!("d{}", s.depth)), None, by.clone(), true, Some(v), &mut plan); }
+                    changed.insert(i);
+                    continue
                 }
             }
             match (src, &was) {
@@ -1121,6 +1179,40 @@ mod tests {
         let p = plan(&one, &[("e".into(), e(10.0, 20.0))], &HashMap::new(), &[]).unwrap();
         assert!(p.not_written.iter().any(|w| w.contains("through one placement of it")), "{:?}", p.not_written);
         assert!(!p.changes.iter().any(|c| matches!(c, Change::Copy { .. })), "{:?}", p.changes);
+    }
+
+    #[test]
+    fn a_clip_inside_an_animation_mirrored_whole_has_its_placement_mirrored() {
+        // clip 5 places a picture of its own at depth 1, and clip 9 at depth 3, at x 10 on its first frame and
+        // x 30 on its second. clip 9 has one frame, of two pictures: at x 4 and x 8
+        let at = |x| [1.0, 0.0, 0.0, 1.0, x, 0.0];
+        let src = |clip, frame, depth, x| Some(Src { clip, frame, depth, shape: 7, matrix: at(x), fill: at(0.0) });
+        let via = |frame| Some(Stack { clip: 5, frame, depth: 3, clips: None });
+        let layer = |l: &str, frames: Vec<Option<Src>>, inside: bool, xs: [f64; 2]| Kept { entity: "e".into(), anims: vec!["win".into()], step: 1, sits: None, alpha: vec![],
+            read: LayerRead { layer: l.into(), via: if inside { vec![via(0), via(1)] } else { vec![] }, nest: if inside { frames.iter().map(|s| s.map(|s| Stack { clip: 9, frame: 0, depth: s.depth, clips: None })).collect() } else { vec![] }, frames, ..Default::default() },
+            was: xs.iter().map(|x| Some(("a".into(), [*x, 0.0, 1.0, 1.0, 0.0]))).collect() };
+        let kept = Images { layers: vec![layer("O", vec![src(5, 0, 1, 0.0), None], false, [0.0, 0.0]),
+            layer("A", vec![src(9, 0, 1, 4.0); 2], true, [14.0, 34.0]), layer("B", vec![src(9, 0, 2, 8.0); 2], true, [18.0, 38.0])], painters: BTreeMap::new() };
+        let e = |poses: [[(f64, f64); 2]; 3]| {
+            let mut e = json!({ "animations": [{ "name": "win", "layers": ["O", "A", "B"] }], "layers": [], "keyframes": [], "symbols": [] });
+            for (l, ps) in ["O", "A", "B"].iter().zip(poses) {
+                e["layers"].as_array_mut().unwrap().push(json!({ "$id": l, "type": "IMAGE", "keyframes": [format!("{l}0"), format!("{l}1")] }));
+                for (i, (x, sx)) in ps.iter().enumerate() {
+                    e["keyframes"].as_array_mut().unwrap().push(json!({ "$id": format!("{l}{i}"), "length": 1, "symbol": format!("s{l}{i}"), "tweened": false }));
+                    e["symbols"].as_array_mut().unwrap().push(json!({ "$id": format!("s{l}{i}"), "imageAsset": "a", "x": x, "y": 0.0, "scaleX": sx, "scaleY": 1.0, "rotation": 0.0 }));
+                }
+            }
+            e
+        };
+        let own = [(0.0, 1.0); 2];
+        let p = plan(&kept, &[("e".into(), e([own, [(-14.0, -1.0), (-34.0, -1.0)], [(-18.0, -1.0), (-38.0, -1.0)]]))], &HashMap::new(), &[]).unwrap();
+        assert!(p.not_written.is_empty(), "{:?}", p.not_written);
+        let mirrored = |frame, x| Change::Move { clip: 5, depth: 3, frame, matrix: [-1.0, 0.0, 0.0, 1.0, x, 0.0] };
+        assert!(p.changes.iter().all(|c| c.alike(&mirrored(0, -10.0)) || c.alike(&mirrored(1, -30.0))) && [mirrored(0, -10.0), mirrored(1, -30.0)].iter().all(|m| p.changes.iter().any(|c| c.alike(m))), "{:?}", p.changes);
+        // one of the two moved: the clip's own picture moves, and no placement of the clip
+        let p = plan(&kept, &[("e".into(), e([own, [(24.0, 1.0), (44.0, 1.0)], [(18.0, 1.0), (38.0, 1.0)]]))], &HashMap::new(), &[]).unwrap();
+        assert!(p.not_written.is_empty(), "{:?}", p.not_written);
+        assert_eq!(p.changes, vec![Change::Move { clip: 9, depth: 1, frame: 0, matrix: at(14.0) }]);
     }
 
     #[test]

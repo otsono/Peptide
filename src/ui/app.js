@@ -495,9 +495,9 @@
     }
     if(ran){
       const per=Z*dpr/(sim.scale||1), B=[per, ox*dpr-ran.x*per, oy*dpr-ran.y*per];
-      trailPaint(ctx, ran.layers.back, B, 1, 0); if(!after) trailOnion(ctx, move, f, Z, ox, oy, dpr); trailPose(ctx, move, f, Z, ox, oy, dpr, after?0.4:1);
+      trailPaint(ctx, ran.layers.back, B, 1, 0); if(!after){ trailOnion(ctx, move, f, Z, ox, oy, dpr); edGroupPics(ctx, now, f, Z, ox, oy, dpr); } trailPose(ctx, move, f, Z, ox, oy, dpr, after?0.4:1);
       trailPaint(ctx, ran.layers.front, B, 1, 0); trailPaint(ctx, ran.layers.screen, B, 1, 0); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.globalAlpha=1;
-    } else { trailOnion(ctx, move, f, Z, ox, oy, dpr); trailPose(ctx, move, f, Z, ox, oy, dpr, 1); }
+    } else { trailOnion(ctx, move, f, Z, ox, oy, dpr); edGroupPics(ctx, now, f, Z, ox, oy, dpr); trailPose(ctx, move, f, Z, ox, oy, dpr, 1); }
     TRAIL.geo={ Z:Z, ox:ox, oy:oy }; if(!cv.onpointerdown){ cv.onpointerdown=edStageDown; cv.addEventListener("pointermove", edStageHover); }
     if(!after) (TRAIL.kinds=trailGroupKinds(now)).forEach((k,ki)=>{
       if((move.layers||[]).some(l=>l.type==="COLLISION_BOX"&&l.kind&&trailBoxKey(l.kind)===k&&l.hidden)) return;

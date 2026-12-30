@@ -959,15 +959,15 @@
     const d=TRAIL.data; if(!d||!r||!r.move) return; TRAIL.animAsked=null; const p=r.key.split("::"), stem=p[0], name=p.slice(1).join("::");
     if(TRAIL.also.indexOf(r.key)<0) TRAIL.also.push(r.key);
     d.moves[r.key]=r.move; if(stem===TRAIL.home&&!d.moves[name]) d.moves[name]=r.move;
-    seqRead();
+    if(window.__peerQuiet) setTimeout(seqRead, 0); else seqRead();
     d.imageEntity=d.imageEntity||{}; Object.keys(r.imageEntity||{}).forEach(g=>{ if(!d.imageEntity[g]) d.imageEntity[g]=r.imageEntity[g]; });
     d.imageStamps=Object.assign(d.imageStamps||{}, r.imageStamps||{}); picTake(r); d.images=d.images||{};
     const ids=Object.keys(r.images||{}); let left=ids.length;
-    const done=()=>{ edReapply({ moves:{ [r.key]:r.move } }); trailStatus(""); trailFillPickers(); trailDraw(); trailKitDone(); };
+    const done=()=>{ edReapply({ moves:Object.assign({ [r.key]:r.move }, d.moves[name]===r.move?{ [name]:r.move }:{}) }); trailStatus(""); trailFillPickers(); trailDraw(); trailKitDone(); setTimeout(edFlipMore, 0); };      // (once what another window sent is done with: until then this one asks for nothing)
     if(!left){ done(); return; }
     ids.forEach(id=>{ d.images[id]=r.images[id]; picLoad(id, r.images[id], (r.imageStamps||{})[id], ()=>{ if(--left===0) done(); }); });
   };
-  window.onTrailAnimError=function(key, msg){ TRAIL.animAsked=null; trailFail(msg); };
+  window.onTrailAnimError=function(key, msg){ TRAIL.animAsked=null; ED.flips=(ED.flips||[]).filter(w=>!w.names.some(n=>w.stem+"::"+n===key)); trailFail(msg); setTimeout(edFlipMore, 0); };
   // ── PICTURES HELD. a picture the host sent is kept here by its guid with the stamp it came with (when it last changed,
   // its size); a read of the project names the stamps it would send and leaves out the pictures held as they are
   const PIC={};
@@ -1321,8 +1321,9 @@
       add("Project", "Save", ()=>appAct("save"), k+"S"); add("Project", "Export", ()=>appAct("export"), k+"E");
       add("Project", "Publish", ()=>appGuard(()=>runPack(d.path))); add("Project", "Validate Project", ()=>projectValidate()); add("Project", "Reload", ()=>appGuard(trailReload)); add("Project", "Project Settings…", ()=>projOpen()); add("Project", "Versions…", ()=>{ projOpen(); psetHistLoad(); });
       add("Edit", "Undo", ()=>histUndo(), k+"Z"); add("Edit", "Redo", ()=>histRedo(), APP_MAC?"⇧⌘Z":"Ctrl+Y");
-      if(ED.sel&&ED.sel.kind==="layer"){ add("Edit", "Duplicate Layer", ()=>edLayerDuplicate(ED.sel.id)); add("Edit", "Center on Origin", ()=>edCenterOrigin()); }
-      const open=animOpenName(); if(open&&(animTargets().length||edCan("animationsAnywhere"))) add("Edit", "Copy "+open+" to Entity…", ()=>{ showScreen("trail"); animSend(open); });
+      if(ED.sel&&ED.sel.kind==="layer"){ add("Edit", "Duplicate Layer", ()=>edLayerDuplicate(ED.sel.id)); }
+      if(edTargets(trailNow()).length){ add("Edit", "Align to Stage", ()=>edAlign()); if(edGroup(trailNow()).length) add("Edit", "Align Each to Stage", ()=>edAlign(true)); add("Edit", "Center on Origin", ()=>edCenterOrigin()); add("Edit", "Flip Horizontally", ()=>edFlip()); }
+      const open=animOpenName(); if(open) add("Edit", "Flip "+open+" Horizontally", ()=>edFlipAnims(TRAIL.entityOpen||TRAIL.home, [open])); if(open&&(animTargets().length||edCan("animationsAnywhere"))) add("Edit", "Copy "+open+" to Entity…", ()=>{ showScreen("trail"); animSend(open); });
       if(HIST.at>0) add("Edit", "Undo History", ()=>histMenu($("hist-undo")));
       Object.keys(DK.panes).forEach(id=>add("Panels", (dkState().hidden[id]?"Show ":"Hide ")+DK.panes[id], ()=>{ showScreen("trail"); dkToggle(id); }));
       add("Panels", "Reset Panels", ()=>{ showScreen("trail"); dkReset(); });
