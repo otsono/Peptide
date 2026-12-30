@@ -82,9 +82,9 @@ pub fn method_body(text: &str, name: &str) -> Option<String> {
 }
 
 pub(crate) fn rel_of(entity: &Path) -> Option<PathBuf> {
-    let s = entity.to_string_lossy();
-    let at = s.rfind("library/entities/").or_else(|| s.rfind("library\\entities\\"))?;
-    Some(PathBuf::from(s[at..].replace('\\', "/")))
+    // (windows paths mix the two slashes)
+    let s = entity.to_string_lossy().replace('\\', "/");
+    Some(PathBuf::from(&s[s.rfind("library/entities/")?..]))
 }
 
 fn uuid(s: &str) -> String { ssf2_converter::uuid_gen::det_uuid(s) }
@@ -725,6 +725,15 @@ mod tests {
     use super::*;
 
     const CLIP: &str = "package hero_fla {\n\timport flash.display.MovieClip;\n\n\tpublic dynamic class Air_43 extends MovieClip {\n\t\tpublic var self:HeroExt;\n\t\tpublic var playsound:Number = 2;\n\t\tpublic static var shared:int;\n\n\t\tpublic function Air_43() {\n\t\t\tsuper();\n\t\t\taddFrameScript(0, frame1, 3, frame4);\n\t\t}\n\n\t\tinternal function frame1():* {\n\t\t\tif (self) {\n\t\t\t\tself.say(\"}\");\n\t\t\t}\n\t\t}\n\n\t\tinternal function frame4():* {\n\t\t\tself.endAttack();\n\t\t}\n\t}\n}\n";
+
+    /// an entity's place in its project, whichever slashes its path has
+    #[test]
+    fn an_entity_is_found_by_any_slashes() {
+        for p in ["/a/library/entities/Hero.entity", r"C:\a\library\entities\Hero.entity", r"C:\a\library/entities\Hero.entity", r"C:\library\entities\a\library/entities\Hero.entity"] {
+            assert_eq!(rel_of(Path::new(p)).unwrap().to_str(), Some("library/entities/Hero.entity"), "{p}");
+        }
+        assert_eq!(rel_of(Path::new("/a/library/scripts/Hero.hx")), None);
+    }
 
     /// a package imported, published untouched, edited, checked and completed from
     #[test]
