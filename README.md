@@ -41,7 +41,8 @@ autocomplete and error checks. it works on projects Peptide didn't convert. **Ex
 builds the `.fra` straight into Fraymakers' custom folder, or an SSF2 project as a DAT, SSF or
 SWF. **Quick Export** does it for every publish folder at once. GIF and Aseprite files come in
 as their frames, and **Align to Stage** stands them on the ground the way the character's other art
-stands. pick several keyframes to move, align or flip them together.
+stands. pick several keyframes, or whole layers and trails of any kind,
+to move, size, align or flip them together.
 
 ### ⚔️ add trails to moves
 pick a style for a sword swing or a kick, set its color and size, and watch it on the move as

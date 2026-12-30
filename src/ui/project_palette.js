@@ -946,6 +946,7 @@
     if(dkCompactMode()){ PH.view="edit"; if(DKC.detent==="full") DKC.detent="half"; requestAnimationFrame(()=>dkLay()); }      // (a phone: the animation picked from the list opens, the timeline down to half)
     fileClose();
     const d=TRAIL.data; if(!d) return; const home=stem===TRAIL.home, key=home?name:stem+"::"+name;
+    if(!TRAIL.playing&&(trailNow()||{}).name!==key){ ED.keys={}; ED.part=null; ED.lays=null; }      // (what was picked is in the one left)
     if(home){ const i=(d.entries||[]).findIndex((e, j)=>e.move===name&&!entryGone(j)); if(i>=0){ trailPick(i); return; } }
     TRAIL.anim=key; TRAIL.frame=1; ED.sel=null;
     if(d.moves[key]){ trailDraw(); return; }
@@ -1953,7 +1954,7 @@
     const d=TRAIL.data; if(!d) return null; const e0=TRAIL.anim?null:(d.entries||[])[TRAIL.entry], entry=e0&&!entryGone(TRAIL.entry)?e0:null, name=TRAIL.anim||(e0&&e0.move)||null;
     return { entry:entry, name:name, move:name?d.moves[name]:null };
   }
-  function trailPick(i){ ED.sel={ kind:"trail", entry:i }; TRAIL.entry=i; TRAIL.anim=null; TRAIL.frame=1; trailCodeFill(); trailDraw(); }
+  function trailPick(i, boxes){ ED.sel={ kind:"trail", entry:i, boxes:!!boxes }; TRAIL.entry=i; TRAIL.anim=null; TRAIL.frame=1; trailCodeFill(); trailDraw(); }
   // any animation: one with a trail listed opens that trail; another is read from the project (once) and shown as it is
   function trailPickAnim(name){ edOpenAnim(TRAIL.home, name); }
   function trailSwitch(id, on){ const e=$(id); if(e) e.classList.toggle("on", !!on); }      // (a lit icon shows what is so, however it came to be)

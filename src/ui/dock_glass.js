@@ -215,15 +215,19 @@
     if(!d) return [{ label:"Open Project…", act:()=>openAsk() }, { sep:1 }].concat(ctxPlaces());
     const K=APP_MAC?"⌘":"Ctrl+", KS=APP_MAC?"⇧⌘":"Ctrl+Shift+", KA=APP_MAC?"⌥":"Alt+";
     const redraw=fn=>()=>{ fn(); trailVars(); trailLanes(); histMark(); };
+    // what is done to what is picked on the stage. asked for on a name in the timeline, it is for all of that layer or trail, with the others picked by name
+    const placedItems=(run, off)=>[["Align to Stage", ()=>edAlign()], ["Align Each to Stage", ()=>edAlign(true)], ["Center on Origin", ()=>edCenterOrigin()], ["Flip Horizontally", ()=>edFlip()]].map(q=>({ label:q[0], off:!!off, act:run(q[1]) }));
+    const withPicked=ids=>{ const was=edLaysPicked(trailNow()); return ED.lays&&ids.every(q=>was.includes(q))?was:ids; }, fixed=ids=>!move.layers.some(l=>withPicked(ids).includes(l.id)&&!l.locked&&!l.hidden&&edPlaced(l));
+    const wholly=(ids, sel)=>fn=>()=>{ const at=trailNow(); edPickLays(at, withPicked(ids), sel); const p=edKeysOr(at), k=p.length===1&&p[0].key; if(k&&(TRAIL.frame<=k.start||TRAIL.frame>k.start+k.length)) trailSeek(k.start+1); fn(); };      // (one keyframe alone is done where the playhead is)
     const layerItems=(l, inner)=>{
       const trails=edTrails(now), mine=l.type==="COLLISION_BOX"&&l.kind?trails.find(x=>{ const k=trailBoxKey(l.kind); return k===x.live.front||k===x.live.back; }):null, custom=l.type==="COLLISION_BOX"&&l.kind&&l.kind.indexOf("CUSTOM")===0&&!trailKitWhyNot()&&!trailBoxesTaken(move.entity)[trailBoxKey(l.kind)];
       return [inner?null:{ title:l.name||l.type }, inner?null:{ label:"Properties", act:()=>edSelect({ kind:"layer", id:l.id }) },
         inner?null:mine?{ label:"Trail Settings", act:()=>edSelect({ kind:"trail", entry:mine.i }) }:(custom?{ label:"Make Trail Layer", act:()=>{ trailAdd(trailBoxKey(l.kind)); ED.open[TRAIL.entry]=true; ED.sel={ kind:"trail", entry:TRAIL.entry }; trailVars(); trailLanes(); histMark(); } }:null), { sep:1 },
         { label:"Hidden", on:!!l.hidden, act:()=>edSet("layers", l.id, { hidden:!l.hidden }) }, { label:"Locked", on:!!l.locked, act:()=>edSet("layers", l.id, { locked:!l.locked }) },
         l.type==="IMAGE"&&edCan("masks")?{ label:"Mask", on:edMaskOf(l)==="mask", act:()=>edMaskRole(l.id, edMaskOf(l)==="mask"?"":"mask") }:null,
-        l.type==="IMAGE"&&edCan("masks")?{ label:"Masked", on:!!edMaskOf(l)&&edMaskOf(l)!=="mask", off:!edMaskUnder(move, l), act:()=>edMaskRole(l.id, edMaskOf(l)&&edMaskOf(l)!=="mask"?"":"masked") }:null, { sep:1 },
+        l.type==="IMAGE"&&edCan("masks")?{ label:"Masked", on:!!edMaskOf(l)&&edMaskOf(l)!=="mask", off:!edMaskUnder(move, l), act:()=>edMaskRole(l.id, edMaskOf(l)&&edMaskOf(l)!=="mask"?"":"masked") }:null, { sep:1 }].concat(!inner&&edPlaced(l)&&l.type!=="COLLISION_BODY"?placedItems(wholly([l.id], { kind:"layer", id:l.id }), fixed([l.id])).concat([{ sep:1 }]):[], [
         { label:"Rename", act:()=>{ edSelect({ kind:"layer", id:l.id }); const i=document.querySelector("#trail-vars input"); if(i){ i.focus(); i.select(); } } }, { label:"Select All Keyframes", act:()=>{ ED.keys={}; (l.keyframes||[]).forEach(k=>{ ED.keys[k.id]=1; }); ED.sel={ kind:"layer", id:l.id }; trailVars(); trailLanes(); trailStage(); } }, { label:"Duplicate Layer", act:()=>edLayerDuplicate(l.id) }, { label:"Copy Name", act:()=>ctxCopy(l.name||"") }, { sep:1 },
-        { label:"New Layer…", act:()=>setTimeout(()=>edLayerMenu(e), 0) }, { label:"Delete Layer", danger:true, act:()=>edLayerDeleteAsk(l.id) }];
+        { label:"New Layer…", act:()=>setTimeout(()=>edLayerMenu(e), 0) }, { label:"Delete Layer", danger:true, act:()=>edLayerDeleteAsk(l.id) }]);
     };
     const boxy=l=>l.type==="COLLISION_BOX"||l.type==="POINT"||l.type==="LINE_SEGMENT";
     // a frame of a layer: what goes in on that frame, and the keyframe it falls in (with others picked, what is done to them all)
@@ -253,20 +257,23 @@
       if(part==="key") return key;
       return [{ title:"Frame "+(f+1) }].concat(key, [{ sep:1 }], drawn);
     };
-    const trailItems=i=>{ const e2=d.entries[i], text=TRAIL.edits["entry:"+i]!==undefined?TRAIL.edits["entry:"+i]:e2.text;
+    const trailItems=(i, whole)=>{ const own=edTrailLays(now, i).map(l=>l.id), e2=d.entries[i], text=TRAIL.edits["entry:"+i]!==undefined?TRAIL.edits["entry:"+i]:e2.text;
       return [{ title:String(trkModeOf(text)||"trail").replace(/_/g," ").toLowerCase() }, { label:"Trail Settings", act:()=>edSelect({ kind:"trail", entry:i }) },
         { label:"Edit as Code", act:()=>{ edSelect({ kind:"trail", entry:i }); TRAIL.code="entry"; if(!TRAIL.codeOn) trailToggleCode(); else trailCodeFill(); } }, { sep:1 },
         { label:"Show Boxes", on:!!ED.open[i], act:()=>{ ED.open[i]=!ED.open[i]; trailLanes(); } },
-        { label:"Show Trail", on:!!TRAIL.run, act:()=>trailEye("trail") }, { sep:1 },
+        { label:"Show Trail", on:!!TRAIL.run, act:()=>trailEye("trail") }, { sep:1 }].concat(own.length?placedItems(whole?wholly(own, { kind:"trail", entry:i, boxes:true }):fn=>fn, whole?fixed(own):!edTargets(trailNow()).length).concat([{ sep:1 }]):[], [
         { label:"Add Back Box", off:!trailBehindFree(i), act:()=>trailBehindAdd(i) }, { label:"Copy Entry", act:()=>ctxCopy(text) }, { sep:1 },
-        { label:"Delete Trail Layer", danger:true, act:()=>trailLayerRemove(i) }]; };
+        { label:"Delete Trail Layer", danger:true, act:()=>trailLayerRemove(i) }]); };
     const dkBar=t.closest(".dk-bar");
     if(dkBar){ const tab=t.closest(".dk-tab"), id=tab?tab.dataset.tab:dkBar.parentNode.dataset.pane, out=!!dkState().float[id], at=dkZoneOf(id), to=(z, label)=>({ label:label, on:!out&&at===z, act:()=>dkGo(id, z) });
       return [{ title:DK.panes[id] }, { label:out?"Dock":"Pop Out", act:()=>dkGo(id) }, { label:"Open in New Window", off:!!(dkState().float[id]||{}).os||dkFrontOf(id)!==id||!dkCanOwn(id), act:()=>dkGo(id, null, true) }, { sep:1 },
         to("left", "Dock Left"), to("right", "Dock Right"), to("bottom", "Dock Bottom"), { sep:1 }, { label:"Close Panel", act:()=>dkShut(id) }, { sep:1 }].concat(dkPanelItems()); }
     if(t.closest(".tv-bar")&&!t.closest("button")) return dkPanelItems();
     const lane=t.closest(".tv-lane");
-    if(lane&&lane.dataset.trail!==undefined) return trailItems(+lane.dataset.trail);
+    if(lane&&lane.dataset.trail!==undefined){ const i=+lane.dataset.trail; if(t.closest(".hd")||!move) return trailItems(i, true);
+      // (on its frames, for its boxes there, or for what is picked when they are part of it)
+      const f=Math.min(laneFrameAt(e.clientX, e.clientY)||0, Math.max(0, (TRAIL.most||1)-1)); if(TRAIL.playing) trailPlay();
+      const ks=edTrailKeys(now, i, f); if(!ks.length||!ks.every(x=>ED.keys&&ED.keys[x.key.id])) edSelect({ kind:"trail", entry:i, boxes:true }); trailSeek(f+1); trailLanes(); return trailItems(i); }
     const clipEl=t.closest(".snd-clip"), c=clipEl&&ED.clips?ED.clips[+clipEl.dataset.clip]:null;
     if(c&&move) return [{ title:c.id }, { label:"Edit Script", act:()=>edOpenFrame(c.layer.id, c.key.id) }, { label:"Copy Name", act:()=>ctxCopy(c.id) }, { sep:1 },
       { label:"Delete Sound", danger:true, off:c.fixed, act:()=>{ ED.sndSel=null; edSoundRemove(c.layer.id, c.key.id, c.id); } }];
@@ -276,13 +283,13 @@
       // is picked already it keeps that)
       const f=Math.min(laneFrameAt(e.clientX, e.clientY)||0, Math.max(0, (TRAIL.most||1)-1)), k=edKeyAt(l, f);
       if(TRAIL.playing) trailPlay();
-      const was=edPart(now); ED.sel={ kind:"layer", id:l.id }; if(!k) ED.keys={}; else if(was||!(ED.keys&&ED.keys[k.id])){ ED.keys={}; ED.keys[k.id]=1; ED.part={ key:k.id, f:f-k.start }; }
+      const was=edPart(now); ED.sel={ kind:"layer", id:l.id }; if(!k) ED.keys={}; else if(was||!(ED.keys&&ED.keys[k.id])){ ED.lays=null; ED.keys={}; ED.keys[k.id]=1; ED.part={ key:k.id, f:f-k.start }; }
       trailSeek(f+1); trailVars(); trailLanes();
       return frameItems(l, f); } }
     if(t.closest("#trail-lanes")&&move&&!TRAIL.over) return [{ label:"New Layer…", act:()=>setTimeout(()=>edLayerMenu(e), 0) }, trailKitWhyNot()?null:{ label:"New Trail Layer", act:()=>trailLayerAdd() }, { sep:1 }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }];
     if(t.id==="trail-stage"&&move){
-      if(edGroupHit(e)) return [{ title:edGroup(now).length+" Keyframes" }, { label:"Align to Stage", act:()=>edAlign() }, { label:"Align Each to Stage", act:()=>edAlign(true) }, { label:"Center on Origin", act:()=>edCenterOrigin() }, { label:"Flip Horizontally", act:()=>edFlip() }, { sep:1 },
-        { label:"Cut", hint:K+"X", act:redraw(edKeyCut) }, { label:"Copy", hint:K+"C", act:()=>edKeyCopy() }, { label:"Clear Keyframes", act:redraw(()=>edKeysClear(edKeysOr(now))) }, { sep:1 }, { label:"Play", act:()=>trailPlay() }];
+      if(Object.keys(ED.keys||{}).length>1&&edGroupHit(e)) return [{ title:edGroup(now).length+" Keyframes" }].concat(placedItems(fn=>fn), [{ sep:1 },
+        { label:"Cut", hint:K+"X", act:redraw(edKeyCut) }, { label:"Copy", hint:K+"C", act:()=>edKeyCopy() }, { label:"Clear Keyframes", act:redraw(()=>edKeysClear(edKeysOr(now))) }, { sep:1 }, { label:"Play", act:()=>trailPlay() }]);
       const hit=edStageHit(e), items=[], f0=Math.min(TRAIL.frame, move.total||1)-1, l=hit&&hit.layer;
       if(l){ const lk=l.type==="COLLISION_BOX"&&l.kind?edTrails(now).find(x=>{ const k=trailBoxKey(l.kind); return k===x.live.front||k===x.live.back; }):null;
         items.push({ title:l.name||l.type }, { label:"Properties", act:()=>edSelect({ kind:"layer", id:l.id }) }, lk?{ label:"Trail Settings", act:()=>edSelect({ kind:"trail", entry:lk.i }) }:null);
