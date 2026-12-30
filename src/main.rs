@@ -439,30 +439,23 @@ pub(crate) fn asset_dir(rel: &str) -> Option<std::path::PathBuf> {
     asset_candidate_paths(rel).into_iter().find(|path| path.is_dir())
 }
 
+/// the app's page and its script. the script is written in the page, or fetched from `script_at` where that is given
+pub(crate) fn ui_page(script_at: Option<&str>) -> (String, String) {
+    let ui_dir = asset_dir("ui").expect("the peptide UI folder is missing: it ships as data/ui next to the program");
+    let part = |name: &str| {
+        let p = ui_dir.join(name);
+        std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("peptide UI partial {} missing: {e}", p.display()))
+    };
+    eprintln!("peptide: loaded UI partials from {}", ui_dir.display());
+    let script: String = ["dock_glass.js", "look_examples.js", "project_palette.js", "editor.js", "script_editor.js", "look_wizard.js", "app.js"].map(part).concat();
+    let tag = match script_at {
+        Some(at) => format!("<script crossorigin=\"anonymous\" src=\"{at}\"></script>"),
+        None => format!("<script>\n{script}</script>"),
+    };
+    (format!("{}<style>\n{}</style>\n</head>\n{}{tag}\n</body>\n</html>\n", part("head.html"), part("styles.css"), part("body.html")), script)
+}
+
 pub(crate) fn read_asset(rel: &str) -> String {
-    if rel == "peptide_ui.html" {
-        if let Some(ui_dir) = asset_dir("ui") {
-            let part = |name: &str| {
-                let p = ui_dir.join(name);
-                std::fs::read_to_string(&p)
-                    .unwrap_or_else(|e| panic!("peptide UI partial {} missing: {e}", p.display()))
-            };
-            eprintln!("peptide: loaded UI partials from {}", ui_dir.display());
-            return format!(
-                "{}<style>\n{}</style>\n</head>\n{}<script>\n{}{}{}{}{}{}{}</script>\n</body>\n</html>\n",
-                part("head.html"),
-                part("styles.css"),
-                part("body.html"),
-                part("dock_glass.js"),
-                part("look_examples.js"),
-                part("project_palette.js"),
-                part("editor.js"),
-                part("script_editor.js"),
-                part("look_wizard.js"),
-                part("app.js"),
-            );
-        }
-    }
     let tried = asset_candidate_paths(rel);
     for path in &tried {
         if let Ok(text) = std::fs::read_to_string(path) {
@@ -480,11 +473,20 @@ pub(crate) fn read_asset(rel: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn read_asset_assembles_ui_partials() {
-        let html = super::read_asset("peptide_ui.html");
+    fn the_page_is_put_together_with_its_script() {
+        let (html, script) = super::ui_page(None);
         assert!(html.contains("<style>") && html.contains("</style>"));
         assert!(html.contains("<script>") && html.contains("</script>"));
         assert!(html.contains("function edBatchSet("));
         assert!(html.contains("function projectValidate("));
+        assert!(html.contains(&script));
+    }
+
+    /// windows takes a page of 2 MB at most, counted in base64, and the app does not open past it
+    #[test]
+    fn the_page_windows_is_given_fits() {
+        let (html, script) = super::ui_page(Some(crate::lens::SCRIPT_AT));
+        assert!(html.contains(crate::lens::SCRIPT_AT) && !html.contains("function edBatchSet(") && script.contains("function edBatchSet("));
+        assert!(html.len().div_ceil(3) * 4 < 1024 * 1024, "the page is {} bytes", html.len());
     }
 }

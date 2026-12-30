@@ -63,7 +63,14 @@ pub fn cover_shot() -> Option<String> {
     Some(js)
 }
 
-/// the answer to `peptidelens://<what>/<n>`: the picture kept, if it is the one asked for.
+/// where the page fetches its script on windows, which takes no page over 2 MB (`ui_page`)
+#[cfg(any(windows, test))]
+pub const SCRIPT_AT: &str = "http://peptidelens.script/page.js";
+static SCRIPT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+#[cfg(windows)]
+pub fn keep_script(js: String) { let _ = SCRIPT.set(js.into_bytes()); }
+
+/// the answer to `peptidelens://<what>/<n>`: the picture kept, if it is the one asked for, or the page's script.
 pub fn serve(path: &str) -> wry::http::Response<std::borrow::Cow<'static, [u8]>> {
     // (`peptidelens://snap/3` comes as `snap/3`; Windows serves it as `http://peptidelens.snap/3`)
     let mut parts = path.trim_start_matches("peptidelens.").trim_start_matches('/').split('/');
@@ -76,6 +83,9 @@ pub fn serve(path: &str) -> wry::http::Response<std::borrow::Cow<'static, [u8]>>
         _ => None,
     };
     let builder = wry::http::Response::builder().header("Access-Control-Allow-Origin", "*").header("Cache-Control", "no-store");
+    if let (true, Some(js)) = (what == "script", SCRIPT.get()) {
+        return builder.header("Content-Type", "text/javascript; charset=utf-8").body(std::borrow::Cow::Borrowed(&js[..])).unwrap_or_default();
+    }
     match kept {
         Some(s) => builder.header("Content-Type", "application/octet-stream").body(std::borrow::Cow::Owned(s.rgba.to_vec())).unwrap_or_default(),
         None => builder.status(404).body(std::borrow::Cow::Borrowed(&[][..])).unwrap_or_default(),

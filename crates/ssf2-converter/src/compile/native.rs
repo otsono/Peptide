@@ -193,6 +193,8 @@ pub struct Object<'a> {
     /// an effect it can make, by name: the engine's effect stats for it, and the engine frame it
     /// goes on where its clip takes itself off before its animation ends
     pub effect: &'a dyn Fn(&str) -> Option<(String, Option<u32>)>,
+    /// whether a sound is the package's own, not one of the game's
+    pub own_sound: &'a dyn Fn(&str) -> bool,
     /// its owner's animations and the label each shows (its clip's label, for a read of it)
     pub owner_anims: &'a [(String, String)],
     /// a projectile its owner's package declares, by name: its content, and its declared offset
@@ -5709,8 +5711,8 @@ impl<'o, 'a> Writer<'o, 'a> {
     }
 
     /// what a box's hit is heard or seen as, where its code writes it: the engine's name for the sound
-    /// or the effect the source names (none: `#n/a`; an effect its package only borrows, one of the
-    /// game's: `null`, this engine's own). nothing where that takes working the name out twice
+    /// or the effect the source names (none: `#n/a`; one of the game's, which its package only borrows:
+    /// `null`, this engine's own). nothing where that takes working the name out twice
     fn named_in_box(&mut self, n: &crate::mappings::HitboxNamed, v: &Expr) -> Result<Option<String>, String> {
         const NONE: &str = "\"#n/a\"";
         let sound = n.what == crate::mappings::Named::Sound;
@@ -5729,9 +5731,21 @@ impl<'o, 'a> Writer<'o, 'a> {
             let t = paren(&t);
             return Ok(Some(format!("{t} == null ? {NONE} : {}null", own.iter().map(|(made, n)| format!("{t} == {} ? {made} : ", quote(n))).collect::<String>())));
         }
+        let before = std::mem::take(&mut self.sounds);
         self.names_sound(v, 0);
+        let named = std::mem::replace(&mut self.sounds, before);
+        let own: BTreeSet<String> = named.iter().filter(|s| self.own_hit_sound(s)).cloned().collect();
+        if own.is_empty() && !named.is_empty() { return Ok(Some("null".into())) }
         let (t, _) = self.expr(v)?;
         let made = format!("self.getResource().getContent({t})");
+        // (some of them the game's: the package's own by name)
+        let some = own.len() < named.len() && !own.iter().any(|s| s.ends_with('*'));
+        self.sounds.extend(own.iter().cloned());
+        if some {
+            if !repeats(&t) { return Ok(None) }
+            let t = paren(&t);
+            return Ok(Some(format!("{t} == null ? {NONE} : {} ? {made} : null", own.iter().map(|s| format!("{t} == {}", quote(s))).collect::<Vec<_>>().join(" || "))));
+        }
         Ok(Some(if matches!(v, Expr::Str(_)) || !repeats(&t) { made } else { format!("{} == null ? {NONE} : {made}", paren(&t)) }))
     }
 
@@ -5741,10 +5755,18 @@ impl<'o, 'a> Writer<'o, 'a> {
         let names: Vec<String> = self.o.facts.hits_named.iter().filter(|(k, _)| *k == n.ssf2_key).map(|(_, v)| v.clone()).collect();
         let at = format!("r.{}", n.ssf2_key);
         if n.what == crate::mappings::Named::Sound {
-            self.sounds.extend(names);
-            return Some(format!("self.getResource().getContent({at})"));
+            let own: Vec<String> = names.iter().filter(|s| self.own_hit_sound(s)).cloned().collect();
+            let made = format!("self.getResource().getContent({at})");
+            let v = if own.is_empty() { "null".into() } else if own.len() == names.len() { made } else { format!("{} ? {made} : null", own.iter().map(|s| format!("{at} == {}", quote(s))).collect::<Vec<_>>().join(" || ")) };
+            self.sounds.extend(own);
+            return Some(v);
         }
         Some(names.iter().filter_map(|x| Some(format!("{at} == {} ? {} : ", quote(x), self.own_hit_effect(x)?))).collect::<String>() + "null")
+    }
+
+    /// whether a sound, or every one that starts so (`voice_*`), is the package's own
+    fn own_hit_sound(&self, name: &str) -> bool {
+        match name.strip_suffix('*') { Some(head) => self.o.model.classes.keys().any(|c| c.starts_with(head) && (self.o.own_sound)(c)), None => (self.o.own_sound)(name) }
     }
 
     /// an effect the package itself has, as the name a box gives it
@@ -6848,6 +6870,8 @@ impl<'o, 'a> Writer<'o, 'a> {
                 for (k, v) in pairs.iter().filter(|(k, _)| !holds(k)).chain(pairs.iter().filter(|(k, _)| holds(k))) {
                     let Expr::Str(k) = k else { return Err("writes a box stat by a name worked out as it runs".into()) };
                     if who == "self" && (if self.o.fighter { crate::emit::native_fighter::box_meta_keys(self.o.facts).contains(k) } else { !self.o.stage && OBJECT_BOX_RULES.contains(&k.as_str()) }) {
+                        // (a sound of the game's is not brought)
+                        if k == "meteorSFX" && matches!(v, Expr::Str(s) if !self.own_hit_sound(s)) { continue }
                         let (t, _) = self.expr(v)?;
                         meta.push(format!("{k}: {t}"));
                         // (one worked out as it runs may be any of them: put back where a rule judges a hit by it)
@@ -10055,7 +10079,7 @@ mod written {
         let (jumps, labels, frames) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
         let o = Object {
             model: &model, itself: model.classes.get("PipExt"), classes: vec![], jumps: &jumps, runtime: &runtime, declared: &stats, switches: &none,
-            owner_stat: &|_| None, effect: &|_| None, owner_anims: &[], fired: &|n| (n == "orb").then(|| ("pipOrb".into(), [0.0; 4], None)), owner_declares: &stats, owner_stores: &|_| false, root: 0,
+            owner_stat: &|_| None, effect: &|_| None, own_sound: &|_| false, owner_anims: &[], fired: &|n| (n == "orb").then(|| ("pipOrb".into(), [0.0; 4], None)), owner_declares: &stats, owner_stores: &|_| false, root: 0,
             size: 1.3, speed: 0.65, accel: 0.325, fighter, item: false, stage: false, clip_parts: BTreeMap::new(), made_objects: BTreeMap::new(),
             particles: BTreeMap::new(), clip_bounds: BTreeMap::new(), root_anim: &|_| None, walk_start: None, stance_labels: &labels, clip_frames: &frames,
             frame_links: &BTreeSet::new(), anim_clips: &[], owner_native: false, effect_names: vec![], effect_pieces: vec![], parts: vec![], instance: None,

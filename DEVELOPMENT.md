@@ -1427,6 +1427,8 @@ on windows Peptide lists itself there for `.fraytools`, `.ssf` and `.swf` each t
 `mingw-w64`; prints the exact install command if neither toolchain is present),
 or build natively on Windows with `cargo build --release`. the webview uses the
 WebView2 runtime that ships with Windows 10/11.
+WebView2 takes no page over about 1.5 MB handed to it as text, so there the page fetches its
+script from the app (`ui_page`, `lens.rs` `SCRIPT_AT`); CI opens the app on Windows to check it.
 
 **the app icon.** `assets/icon/peptide.svg` is the source; `tools/make-icons.sh` (macOS: Chrome,
 `iconutil`, Pillow, `brew install llvm`) makes the rest beside it, and they are tracked so no build

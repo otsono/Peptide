@@ -3624,12 +3624,6 @@ fn attach_effect_names(model: &crate::model::SourceModel) -> std::collections::B
     out
 }
 
-/// the sounds the boxes of a package name their hits by (`hitbox_stats.jsonc` `named`)
-pub(crate) fn hit_sounds_named(model: &crate::model::SourceModel) -> std::collections::BTreeSet<String> {
-    let of = |k: &str| crate::mappings::character_hitbox_stats().named.iter().any(|n| n.ssf2_key == k && n.what == crate::mappings::Named::Sound);
-    crate::compile::facts::hits_named(model.classes.values()).into_iter().filter(|(k, _)| of(k)).map(|(_, v)| v).collect()
-}
-
 /// A package an effect was borrowed from, kept open so the effect can be drawn from it.
 ///
 /// The entity is built from the images of the file the effect LIVES in, not this character's, so

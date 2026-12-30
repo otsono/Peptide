@@ -229,8 +229,8 @@ fn a_rule_two_moves_share_keeps_what_either_states() {
     }
 }
 
-/// a hit is heard as the sound it names and seen as the package's own effect; one of the game's effects
-/// is this engine's own (nothing written), and none is none
+/// a hit is heard and seen as the package's own sound and effect; one of the game's is this engine's own
+/// (nothing written, and its sound not brought), and none is none
 #[test]
 fn a_hit_is_heard_and_seen_as_it_names() {
     let of = |more: &str| format!("{{ attackBoxes: {{ attackBox: {{ damage: 8, direction: 45, power: 40, kbConstant: 60{more} }} }} }}");
@@ -238,20 +238,29 @@ fn a_hit_is_heard_and_seen_as_it_names() {
         (f.id, f.display) = ("boxer".into(), "Boxer".into());
         f.sounds = vec![("boxer_thud".into(), test_content::tone(300.0, 0.03))];
         f.effects = vec![("star".into(), 3)];
-        f.attacks = [("a", ", effectSound: \"boxer_thud\", effect_id: \"boxer_star\""), ("a_forward_tilt", ", effectSound: \"boxer_thud\", effect_id: \"effect_hit1\""), ("a_up_tilt", ", effect_id: null")]
+        f.attacks = [("a", ", effectSound: \"boxer_thud\", effect_id: \"boxer_star\""), ("a_forward_tilt", ", effectSound: \"boxer_thud\", effect_id: \"effect_hit1\""), ("a_up_tilt", ", effect_id: null"),
+            ("a_down", ", effectSound: \"tune_track\", effect_id: \"effect_hit1\", meteorSFX: \"tune_track\""), ("a_air", ", meteorSFX: \"boxer_thud\"")]
             .iter().map(|(l, m)| format!("{l}: {}", of(m))).collect::<Vec<_>>().join(", ");
-        f.moves.retain(|m| !["a", "a_forward_tilt", "a_up_tilt"].contains(&m.label.as_str()));
-        f.moves.extend(["a", "a_forward_tilt", "a_up_tilt"].map(|l| Move::new(l, 6).boxed("attackBox", [10.0, -36.0, 34.0, -20.0], 2, 4).coded(5, "self.endAttack();")));
+        f.moves.retain(|m| !["a", "a_forward_tilt", "a_up_tilt", "a_down", "a_air"].contains(&m.label.as_str()));
+        f.moves.extend(["a", "a_forward_tilt", "a_up_tilt", "a_down", "a_air"].map(|l| Move::new(l, 6).boxed("attackBox", [10.0, -36.0, 34.0, -20.0], 2, 4).coded(5, "self.endAttack();")));
         f.of("a").code.push((3, "self.updateAttackBoxStats(1, { effect_id: \"effect_hit2\", effectSound: null });".into()));
-    }).package())], |_| {});
+        f.of("a_up_tilt").code.push((3, "self.updateAttackBoxStats(1, { effectSound: \"tune_track\", meteorSFX: \"tune_track\" });".into()));
+    }).package()), ("music", &test_content::music())], |_| {});
     let text = p.text("boxer/library/scripts/Boxer/HitboxStats.hx");
     let line = |anim: &str| text.lines().skip_while(|l| l.trim() != format!("{anim}: {{")).nth(1).unwrap_or_else(|| panic!("no {anim} in\n{text}"));
     let (sound, effect) = ("hitSoundOverride: self.getResource().getContent(\"boxer_thud\")", "hitEffectOverride: self.getResource().getContent(\"boxer_star\") + \"#active\"");
     assert!(line("jab1").contains(sound) && line("jab1").contains(effect), "{}", line("jab1"));
     assert!(line("tilt_forward").contains(sound) && !line("tilt_forward").contains("hitEffectOverride"), "{}", line("tilt_forward"));
+    assert!(!line("tilt_down").contains("SoundOverride") && !line("tilt_down").contains("meteorSFX"), "{}", line("tilt_down"));
+    assert!(line("aerial_neutral").contains("meteorSFX: \"boxer_thud\""), "{}", line("aerial_neutral"));
+    assert!(!p.has("boxer/library/audio/tune_track.wav"));
+    // (a hit that names only the game's keeps its list whole)
+    assert!(!text.contains("{ ,") && !text.contains(", ,"), "{text}");
     assert!(line("tilt_up").contains("hitSoundOverride: \"#n/a\"") && line("tilt_up").contains("hitEffectOverride: \"#n/a\""), "{}", line("tilt_up"));
     let write = frames(&p, "boxer/library/entities/Boxer.entity", "jab1").into_iter().map(|(_, c)| c).find(|c| c.contains("updateHitboxStats(")).unwrap();
     assert!(write.contains("hitEffectOverride: null") && write.contains("hitSoundOverride: \"#n/a\""), "{write}");
+    let write = frames(&p, "boxer/library/entities/Boxer.entity", "tilt_up").into_iter().map(|(_, c)| c).find(|c| c.contains("updateHitboxStats(")).unwrap();
+    assert!(write.contains("hitSoundOverride: null") && !write.contains("meteorSFX"), "{write}");
     assert_eq!(gaps(&p, "boxer"), Vec::<String>::new());
 }
 

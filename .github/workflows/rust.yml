@@ -54,6 +54,18 @@ jobs:
       if: matrix.do == 'test'
       # (every failure in one run, not the first alone)
       run: cargo test --workspace --no-fail-fast
+    # the tests never open a window, and what windows refuses of the page is only seen there
+    - name: The app opens
+      if: matrix.do == 'test' && runner.os == 'Windows'
+      timeout-minutes: 10
+      shell: bash
+      run: |
+        echo "window.ipc.postMessage('@@log:opened ' + [typeof edBatchSet, typeof projectValidate, typeof bootRoute].join(' ')); setTimeout(function(){ window.ipc.postMessage('@@app:quit'); }, 0);" > "$RUNNER_TEMP/opens.js"
+        cargo build --bin peptide
+        # (a page that does not open is said in a dialog, which waits to be closed)
+        PEPTIDE_GUI_EVAL="$RUNNER_TEMP/opens.js" timeout 120 ./build/debug/peptide.exe ui > "$RUNNER_TEMP/opens.log" 2>&1 || true
+        cat "$RUNNER_TEMP/opens.log"
+        grep -q "opened function function function" "$RUNNER_TEMP/opens.log"
 
   advisories:
     # a dependency with a published security advisory fails the check

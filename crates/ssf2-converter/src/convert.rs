@@ -1388,8 +1388,6 @@ fn process_character(
         if let Some(d) = char_data.projectile_data.get_mut(&name) { crate::haxe_gen::add_declared(d, &decl); }
     }
     let asked = source.as_ref().map(|m| m.names_written());
-    // (what its boxes' hits are heard as)
-    let hit_sounds = source.as_ref().filter(|_| !crate::kept::on()).map(crate::haxe_gen::hit_sounds_named).unwrap_or_default();
     let takes_powers = source.filter(|_| !crate::kept::on()).is_some_and(|mut m| {
         let rt = crate::compile::Runtime::locate().map(|d| crate::compile::Runtime::load(&d)).unwrap_or_default();
         crate::model::rename::rename(&mut m, &rt.names);
@@ -1683,12 +1681,11 @@ fn process_character(
         crate::haxe_gen::set_lent_effect_code(&lent_code);
     }
     // A SOUND SOMETHING BORROWED FROM ANOTHER PACKAGE PLAYS (a bob-omb's fuse and blast): asked of
-    // the shared packages the way the character's own are, with the sounds its boxes' hits make
+    // the shared packages the way the character's own are
     {
         let have: std::collections::BTreeSet<String> = sounds.iter().map(|s| s.name.clone()).collect();
         let mut want: std::collections::BTreeSet<String> = lent_code.iter()
             .flat_map(|c| sound_extractor::sound_ids_named_in(c))
-            .chain(hit_sounds)
             .filter(|id| !have.contains(id))
             .collect();
         if !want.is_empty() {
