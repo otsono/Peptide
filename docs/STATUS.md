@@ -2663,8 +2663,9 @@ are catalogued in the two new sections above; the items here are the main conver
     standard controls stand in. Fraymakers keeps separate tags for its SDL and DirectX builds: both are
     offered, the other build's by its name. the right stick is a strong attack in Fraymakers and
     SSF2's own right stick there. tried on windows with a virtual xbox controller, on Fraymakers' SDL
-    build and SSF2. known issue (windows): Fraymakers hears no controller itself inside Peptide's
-    window, so Live's standard controls play until a tag is picked, whatever tag the game remembers.
+    build and SSF2. Fraymakers hears no controller itself inside Peptide's window there, so
+    with no tag picked the page plays the tag the game remembers for that kind of controller, and
+    Live's standard controls where it remembers none.
   - known issue (windows, reported): Fraymakers launched with injections is said to stay running after it
     is closed. it closes at once on macOS with every injection on, so the cause is not known. a game that
     says it is quitting and is still there three seconds later is ended by Peptide.

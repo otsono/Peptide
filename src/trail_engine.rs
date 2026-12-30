@@ -885,7 +885,8 @@ trait LiveGame: Send {
     fn key(&self, link: &mut Link, code: u32, location: u32, down: bool) -> Result<(), String>;
     /// the page's options, where the game has them
     fn show(&self, _link: &mut Link, _told: &mut Told) -> Result<(), String> { Ok(()) }
-    /// the controls the game has saved by name: `{ name, kind: "keyboard" | "pad", pad: what each of a controller's own does }`
+    /// the controls the game has saved by name: `{ name, kind: "keyboard" | "pad", pad: what each of a controller's own does,
+    /// on: the controllers the game remembers it for }`
     fn tags(&self, _link: &mut Link) -> Result<Vec<Value>, String> { Ok(Vec::new()) }
     /// how loud the whole game is, in hundredths
     fn volume(&self, link: &mut Link, volume: u8) -> Result<(), String>;
@@ -1055,10 +1056,11 @@ impl LiveGame for Fraymakers {
     }
     fn tags(&self, link: &mut Link) -> Result<Vec<Value>, String> {
         let said = link.say("tvTags()")?;
+        let kept = link.say("tvTagOf()").unwrap_or_default();
         // (one that cannot be read is not offered, and takes none of the others with it)
         Ok(said.split('\t').filter_map(|t| t.split_once(':')).filter_map(|(kind, name)| {
             let pad = if kind == "pad" { serde_json::from_str(&link.say(&format!("tvPad({})", quoted(name))).ok()?).ok()? } else { Value::Null };
-            Some(json!({ "name": name, "kind": kind, "pad": pad }))
+            Some(json!({ "name": name, "kind": kind, "pad": pad, "on": if kind == "pad" { kept_for(&kept, name) } else { Vec::new() } }))
         }).collect())
     }
     fn volume(&self, link: &mut Link, volume: u8) -> Result<(), String> {
@@ -1090,6 +1092,11 @@ impl LiveGame for Fraymakers {
     fn free(&self, link: &mut Link) -> Result<(), String> { link.say("tvPlay = false; 1").map(|_| ()) }
     fn rate(&self) -> f64 { 60.0 }
     fn frames(&self, total: usize) -> usize { total + 45 }
+}
+
+/// the controllers, by the game's names for them, that the game remembers this tag for (`kept`: `controller:tag`, a tab between)
+fn kept_for<'a>(kept: &'a str, tag: &str) -> Vec<&'a str> {
+    kept.split('\t').filter_map(|k| k.split_once(':')).filter(|(_, name)| *name == tag).map(|(on, _)| on).collect()
 }
 
 /// the files a swap puts in the game, the project's package first
@@ -1858,6 +1865,8 @@ const LIVE_SCRIPT: &[&str] = &[
     "tvRest = new haxe.ds.StringMap(); tvTake = function(q, n) { if (q.deviceType == \"pad\") { var m = q.inputMap; var all = [for (k in m.keys()) [tvNum(k, tvDx), m.get(k)]]; for (k in [for (k in m.keys()) k]) m.remove(k); for (a in all) if (a[0] != \"\" && a[0] != \"-1\") m.set(a[0], a[1]); } q.name = n; tvRest.set(n, q); }; 1",
     "try { var had = __Type.resolveClass(\"pxf.util.SaveData\").getValue(tvDx ? \"inputProfilesSdl\" : \"inputProfilesDx\"); if (had != null) { var o = tvPr.profileSaveJsonToConfig(tvPr.profileReader.fromJson(had, \"\")); for (n in o.keys()) tvTake(tvPr.clone(o.get(n)), n + (tvDx ? \" (SDL)\" : \" (DirectX)\")); } } catch (e:Dynamic) {} 1",
     "tvFind = function(n) { n = n.split(\"\\t\").join(\" \"); var q = tvPr.profiles.get(n); return q == null ? tvRest.get(n) : q; }; tvTags = function() { return [for (m in [tvPr.profiles, tvRest]) for (n in m.keys()) m.get(n).deviceType + \":\" + n].concat([\".\"]).join(\"\\t\"); }; 1",
+    // (the tag the game remembers for the first of each kind of controller)
+    "tvTagOf = function() { var c = tvPr.deviceProfileCache; return [for (k in c.keys()) if (k != \"keyboard\" && c.get(k).get(0) != null) k + \":\" + c.get(k).get(0)].concat([\".\"]).join(\"\\t\"); }; 1",
     "tvPad = function(n) { var q = tvFind(n); var s = []; for (k in q.inputMap.keys()) { var m = 0; for (e in q.inputMap.get(k)) { var i = tvAt.indexOf(e); if (i >= 0 && (i != 23 || q.flags & 1 != 0)) m = m | (1 << i); } if (m != 0) s.push(\"\\\"\" + (tvDx ? tvNum(k, false) : k) + \"\\\":\" + m); } return \"{\" + s.join(\",\") + \"}\"; }; 1",
     "if (__loaded.worn == null) __loaded.worn = []; tvPadTag = null; tvKeyTag = null; tvHears = false; tvWear = function(d, q) { var was = null; for (w in __loaded.worn) if (w[0] == d) was = w; if (q == null) { if (was == null) return; q = was[1]; __loaded.worn.remove(was); } else { if (d.profile.name == q.name) return; if (was == null) __loaded.worn.push([d, d.profile]); } tvPr.applyToDevice(d, q, false); }; 1",
     // (emptying a player's list switches its devices off, so that comes first)
@@ -2074,6 +2083,8 @@ mod tests {
         // (the two are one set of names in the game)
         let named = |l: &str| l.split_once(" = function").map(|(n, _)| n.to_string());
         for l in &lines { if let Some(n) = named(l) { assert!(!LIVE_SCRIPT.iter().any(|x| named(x).as_ref() == Some(&n)), "{n} is Live's already"); } }
+        // (nor is one of Live's functions a value kept there)
+        for n in LIVE_SCRIPT.iter().flat_map(|l| l.split("; ")).filter_map(named) { assert!(!lines.iter().any(|l| l.split([';', '{']).any(|x| x.trim().starts_with(&format!("{n} = ")))), "{n} is written over"); }
         for step in ["tvRead", "tvWhole", "tvParsed", "tvScripts", "tvAfresh", "tvAsDrawn", "tvSheets", "tvBoxes", "tvEntities", "tvSprites", "tvContents", "tvNumbers", "tvAnimNumbers", "tvStats"] {
             assert!(lines.iter().any(|l| l.starts_with(&format!("{step} = function("))), "{step}");
         }
@@ -2103,6 +2114,13 @@ mod tests {
         assert_eq!([0x18, 0x40, 0x400].map(pad_fm), [0x18, 0x40, 0x400]);
         // strong is not grab in SSF2, and smashes the way that is held
         assert_eq!([0x400, 0x40, 0x48, 0x41].map(ssf2), [1 << 4, 1 << 5, 1 << 15, 1 << 18]);
+    }
+
+    #[test]
+    fn a_tag_is_told_with_the_controllers_the_game_remembers_it_for() {
+        let kept = "Steam Deck Controller:deck\tXInput Controller:my tag\tStadia Controller:my tag\t.";
+        assert_eq!(kept_for(kept, "my tag"), ["XInput Controller", "Stadia Controller"]);
+        assert!(kept_for(kept, "my").is_empty() && kept_for("null", "null").is_empty());
     }
 
     /// a package changed past its boxes, or anything put in beside it, takes a new SSF2: the game reads both as it starts

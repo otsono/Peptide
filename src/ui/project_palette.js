@@ -1964,11 +1964,18 @@
   function liveHudOn(){ return liveOpts().hud; }
   // THE CONTROLS SAVED IN THE GAME: a tag picked is given to the game, for its keyboard or its controller. the controller's is
   // read here as well, what each button does as the game's own controls, until the game has heard it itself (never where only
-  // the game can tell the buttons: `own`). none picked: both are the game's own choice
+  // the game can tell the buttons: `own`). none picked: both are the game's own choice, a controller's the tag the game
+  // remembers for its kind (`on`), found by the name the browser gives it
   function liveTagKey(kind){ return "peptide.live.tag."+(TRAIL.liveGame==="ssf2"?"ssf2":"fm")+"."+kind; }
   function liveTagOf(kind){ return prefGet(liveTagKey(kind))||""; }
   function liveTagSet(kind, name){ prefSet(liveTagKey(kind), name); livePadRead(); liveOptSend(); liveModalDraw(); }
-  function livePadRead(){ const t=(TRAIL.liveTags||[]).find(t=>t.kind==="pad"&&t.name===liveTagOf("pad")); LIVE.map=t&&t.pad?Object.entries(t.pad):null; LIVE.own=!!t&&!t.pad; }
+  function livePadRead(){ const t=(TRAIL.liveTags||[]).find(t=>t.kind==="pad"&&t.name===liveTagOf("pad")); LIVE.map=t&&t.pad?Object.entries(t.pad):null; LIVE.own=!!t&&!t.pad; LIVE.kept={}; }
+  // (the game may put the maker's name before the one the browser gives, and every controller read as an Xbox one goes by one name in the game, whatever it calls itself)
+  function livePadKept(id){
+    if(id in LIVE.kept) return LIVE.kept[id]; const name=id.split("(")[0].trim().toLowerCase(), all=(TRAIL.liveTags||[]).filter(t=>t.pad).flatMap(t=>(t.on||[]).map(on=>[on.toLowerCase(), t]));
+    const hit=all.find(([on])=>on===name)||all.find(([on])=>name.includes(on)||(name.includes(" ")&&on.includes(name)))||all.find(([on])=>/ .* /.test(on)&&name.includes(on.slice(on.indexOf(" ")+1)))||(/xinput|xbox|045e/i.test(id)?all.find(([on])=>on.startsWith("xinput")):null);
+    return LIVE.kept[id]=hit?Object.entries(hit[1].pad):null;
+  }
   window.onTrailTags=function(json){ try{ TRAIL.liveTags=JSON.parse(json); }catch(x){ TRAIL.liveTags=[]; } livePadRead(); liveModalDraw(); };
   function liveTagsDraw(){
     ["keyboard", "pad"].forEach(kind=>{ const tags=(TRAIL.liveTags||[]).filter(t=>t.kind===kind), row=$("live-tag-"+kind), pick=row.querySelector("select"), now=liveTagOf(kind); row.hidden=!tags.length; row.querySelector("span").textContent=(kind==="pad"?"Controller":"Keyboard")+(TRAIL.liveGame==="ssf2"?"":" tag");
@@ -2006,7 +2013,7 @@
   // aside for the first of them, until its button is pressed again
   // (a key goes to the game's own keyboard as it is pressed and let go, so the game's controls and the player's bindings
   // in it decide what it does; a controller is read here, as the same controls)
-  const LIVE={ keys:{}, map:null, own:false, pad:0, sent:0, on:false, away:false };
+  const LIVE={ keys:{}, map:null, kept:{}, own:false, pad:0, sent:0, on:false, away:false };
   const LIVE_KEYS=[["keyboard", ["Game Controls"], ""], ["move", [], "stick, d-pad"], ["attack", [], "A"], ["special", [], "B"], ["jump", [], "X, Y"], ["shield", [], "triggers"], ["grab", [], "RB"], ["strong", [], "LB, right stick"]];
   function liveUp(){ return !!TRAIL.liveOn&&TRAIL.liveState==="ready"&&!LIVE.away&&$("screen-trail").classList.contains("active")&&!document.querySelector(".overlay.show, #ctx, #ask, #cmdk"); }
   function liveTyping(){ const a=document.activeElement; return !!a&&(a.tagName==="TEXTAREA"||a.isContentEditable||(a.tagName==="INPUT"&&!/^(checkbox|radio|button|submit|range|color|file)$/.test(a.type))); }
@@ -2020,7 +2027,7 @@
       const on=n>4?up&&b(n+1):(n%2?ax(n-1):-ax(n-1))*(up?1:-1)>0.5; return on?m|does:m; }, 0);
   }
   function livePad(){               // the first controller's sticks and buttons, as the same controls
-    let m=0; const pads=navigator.getGamepads?navigator.getGamepads():[]; for(let i=0;i<pads.length;i++){ const p=pads[i]; if(!p||!p.connected) continue; const b=n=>!!(p.buttons[n]&&p.buttons[n].pressed), ax=n=>p.axes[n]||0; if(LIVE.map) return livePadMapped(LIVE.map, b, ax);
+    let m=0; const pads=navigator.getGamepads?navigator.getGamepads():[]; for(let i=0;i<pads.length;i++){ const p=pads[i]; if(!p||!p.connected) continue; const b=n=>!!(p.buttons[n]&&p.buttons[n].pressed), ax=n=>p.axes[n]||0; const map=LIVE.map||(LIVE.own?null:livePadKept(p.id||"")); if(map) return livePadMapped(map, b, ax);
       if(ax(1)<-0.5||b(12)) m|=1; if(ax(1)>0.5||b(13)) m|=2; if(ax(0)<-0.5||b(14)) m|=4; if(ax(0)>0.5||b(15)) m|=8;
       if(b(0)) m|=0x10; if(b(1)) m|=0x20; if(b(2)||b(3)) m|=0x80; if(b(6)||b(7)) m|=0x100; if(b(5)) m|=0x400; if(b(4)) m|=0x40;
       const x=ax(2), y=ax(3); if(Math.max(Math.abs(x), Math.abs(y))>0.5) m|=Math.abs(x)>Math.abs(y)?(x<0?0x8000:0x10000):(y<0?0x2000:0x4000); break; }
