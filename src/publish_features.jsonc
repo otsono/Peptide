@@ -37,6 +37,10 @@
     "points": true,
     // a point an attack pulls toward, or one the code reads as a custom box
     "autolinkPoints": true,
+    // the boxes only SSF2 has: where an item is held, what a homing attack looks for, a shield...
+    "ownBoxes": false,
+    // a box of no kind, and a pivot or a ledge hold point
+    "plainKinds": true,
     // a floor, a camera box or a death box put into a stage. a package has the pieces its stage came with
     "stagePieces": true,
     // what the manifest says of the package beside its names: its id, and each content's id, type and the scripts,
@@ -58,6 +62,9 @@
     // start or a respawn for a player it has none for, or a named clip its code reads the place of
     "points": true,
     "autolinkPoints": false,
+    "ownBoxes": true,
+    // the game knows a box by its name, and has no name for these
+    "plainKinds": false,
     "stagePieces": false,
     "manifestLinks": false
   }

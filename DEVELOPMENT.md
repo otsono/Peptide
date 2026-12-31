@@ -629,7 +629,8 @@ the home screen's corner. playing the project:
     layer's shape there, sized by how the layer's other boxes come from their placements (an
     upright one first)
   - a new layer is placed as a new instance named the way the package names its kind
-    (`attackBox2`), shaped after a box of that kind, on the clip its animation shows
+    (`attackBox2`), shaped after a box of that kind, on the clip its animation shows. a box of no kind
+    (`NONE`) has no name to go by, and is said
   - a tween is written a frame at a time, where the editor shows it (`fra_pack::tween_frame`)
   - an animation taken out leaves its clip as the package has it, and that is said. a layer that ends while its animation goes on has its boxes taken off
   - an entity is found again by its layers' ids when its file is renamed (`entities_moved`); one no
@@ -1199,8 +1200,10 @@ the home screen's corner. playing the project:
   deleted, a box or point put on a keyframe or taken off. the page changes its own copy at
   once and Save sends the animation's whole shape; `trail_view::sync_shape` puts in what is
   new (each new layer and keyframe written as one of its type already in the file is, with its own
-  tween, and a point with the fields its kind has; the point kinds offered are the format table's, a stage's
-  own on a stage and the rest elsewhere, and the boxes go the same way: `edLayerMenu`),
+  tween, and a point with the fields its kind has). the boxes offered are in one menu and the points in
+  another, a stage's own on a stage and the rest elsewhere, and only the ones the project's format has
+  (`ED_KINDS`, each with the feature it needs: `ownBoxes` for the boxes only SSF2 has, `plainKinds` for the
+  kinds a package has no name for: `edLayerMenu`). it also
   takes out what is gone, rewrites the lists that name them, and refuses to write an entity
   that names something that is not there.
   the library's own files change from the tree's menu: a new script or folder, a rename, files

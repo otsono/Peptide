@@ -459,7 +459,7 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
             let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
             let before: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
             let mut entity = before.clone();
-            let mut said = animation_op(&mut entity, op)?;
+            let mut said = animation_op(&mut entity, op, crate::native_project::own_boxes(dir).as_ref())?;
             // what is kept by the animation's name goes with it: its entries in the entity's stats scripts, and the trails listed for it
             let (what, name, to) = (op["do"].as_str().unwrap_or(""), op["name"].as_str().unwrap_or("").trim(), op["to"].as_str().unwrap_or("").trim());
             let scripts = content_scripts(&lib, dir);
@@ -597,7 +597,7 @@ fn animations_across(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String,
         pairs.push((n.to_string(), to));
     }
     let end = there["animations"].as_array().map_or(0, Vec::len);
-    animations_copied(&before, &mut there, &pairs, end)?;
+    animations_copied(&before, &mut there, &pairs, end, crate::native_project::own_boxes(dir).as_ref())?;
     let fighter = crate::native_project::fighter_stats(dir);
     let (from_fighter, to_fighter) = (fighter.as_ref().filter(|f| dir.join(&f.entity) == path), fighter.as_ref().filter(|f| dir.join(&f.entity) == into));
     if let (Some(f), true) = (from_fighter, to_fighter.is_some()) { copied_from(f, &before, &mut there, &pairs); }
@@ -636,7 +636,7 @@ fn animations_across(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String,
     match &was.0 { Some(text) => plan.write(&into, write(text, &was.1, &there)?), None => plan.write_json(&into, &there)? }
     if moved {
         let mut after = before.clone();
-        for n in &names { animation_op(&mut after, &json!({ "do": "delete", "name": n }))?; }
+        for n in &names { animation_op(&mut after, &json!({ "do": "delete", "name": n }), None)?; }
         plan.write(&path, write(&text, &before, &after)?);
     }
     let count = if names.len() == 1 { names[0].to_string() } else { format!("{} animations", names.len()) };
@@ -829,9 +829,12 @@ pub(super) fn trail_moves_renamed(text: &str, name: &str, to: &str) -> String {
 
 /// animations of `from`, each `(name, the name it gets)`, put in `to` from the place `at` on. everything in them gets an
 /// id of its own, once: what two of their frames share, the copies share
-fn animations_copied(from: &Value, to: &mut Value, names: &[(String, String)], at: usize) -> Result<(), String> {
+fn animations_copied(from: &Value, to: &mut Value, names: &[(String, String)], at: usize, own: Option<&HashMap<String, &'static str>>) -> Result<(), String> {
+    // (a copied box has an id the import doesn't know, so it says itself what it is)
+    let mut said = from["layers"].clone();
+    super::say_own(&mut said, own);
     let by_id = |list: &str| -> BTreeMap<&str, &Value> { from[list].as_array().into_iter().flatten().filter_map(|v| Some((v["$id"].as_str()?, v))).collect() };
-    let lists = [("layers", by_id("layers")), ("keyframes", by_id("keyframes")), ("symbols", by_id("symbols"))];
+    let lists = [("layers", said.as_array().into_iter().flatten().filter_map(|v| Some((v["$id"].as_str()?, v))).collect()), ("keyframes", by_id("keyframes")), ("symbols", by_id("symbols"))];
     for list in ["animations", "layers", "keyframes", "symbols"] { if !to[list].is_array() { to[list] = json!([]); } }
     let mut ids: BTreeMap<(usize, String), String> = BTreeMap::new();
     let mut add: [Vec<Value>; 3] = Default::default();
@@ -872,7 +875,7 @@ fn animations_copied(from: &Value, to: &mut Value, names: &[(String, String)], a
 
 /// one change to which animations an entity has. a new one is empty; a copy has layers, keyframes and
 /// symbols of its own, each with a fresh id; a deleted one takes with it what only it used.
-pub(super) fn animation_op(entity: &mut Value, op: &Value) -> Result<String, String> {
+pub(super) fn animation_op(entity: &mut Value, op: &Value, own: Option<&HashMap<String, &'static str>>) -> Result<String, String> {
     let name = op["name"].as_str().map(str::trim).unwrap_or("");
     let to = op["to"].as_str().map(str::trim).unwrap_or("");
     let has = |e: &Value, n: &str| e["animations"].as_array().is_some_and(|a| a.iter().any(|x| x["name"] == n));
@@ -898,7 +901,7 @@ pub(super) fn animation_op(entity: &mut Value, op: &Value) -> Result<String, Str
         "duplicate" => {
             let i = at(entity).ok_or("gone")?;
             let from = entity.clone();
-            animations_copied(&from, entity, &[(name.to_string(), to.to_string())], i + 1)?;
+            animations_copied(&from, entity, &[(name.to_string(), to.to_string())], i + 1, own)?;
             Ok(format!("made {to}"))
         }
         "delete" => {

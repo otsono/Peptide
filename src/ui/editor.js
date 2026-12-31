@@ -315,10 +315,11 @@
   // frames). keyframes from one layer go into the selected layer when it is their kind, and into a new layer made under it
   // when it is not; from several layers, each lot goes into the layer it came from, else one like it, else a new one, and
   // keeps how far after the first lot it started
+  function edClip(){ return (ED.clip||[]).filter(c=>edCan("ownBoxes")||!ED_OWN_BOXES[c.kind]); }      // what is copied that this project can have (another's format has boxes this one doesn't)
   function edKeyPaste(over){
-    const now=trailNow(); if(!now||!now.move||!ED.clip||!ED.clip.length) return 0; const f=Math.max(0, Math.min(TRAIL.frame, now.move.total)-1), sel=ED.sel&&ED.sel.kind==="layer"?edLayerOf(now, ED.sel.id):null;
+    const now=trailNow(), clip=edClip(); if(!now||!now.move||!clip.length) return 0; const f=Math.max(0, Math.min(TRAIL.frame, now.move.total)-1), sel=ED.sel&&ED.sel.kind==="layer"?edLayerOf(now, ED.sel.id):null;
     const fits=(l, c)=>!!l&&l.type===c.type&&(l.kind||null)===(c.kind||null)&&!l.locked, L=now.move.layers, total=Math.max(1, now.move.total||1);
-    const lots=[]; ED.clip.forEach(c=>{ let g=lots.find(x=>x.src===c.layer); if(!g){ g={ src:c.layer, c:c, list:[], at:c.at||0 }; lots.push(g); } g.list.push(c); g.at=Math.min(g.at, c.at||0); });
+    const lots=[]; clip.forEach(c=>{ let g=lots.find(x=>x.src===c.layer); if(!g){ g={ src:c.layer, c:c, list:[], at:c.at||0 }; lots.push(g); } g.list.push(c); g.at=Math.min(g.at, c.at||0); });
     const first=Math.min.apply(null, lots.map(g=>g.at)), used=new Set(), made=new Set(); let under=sel;
     const blank=c=>({ id:edUid(), start:0, length:total, symbol:null, name:c.type==="LABEL"?"":null, code:c.type==="FRAME_SCRIPT"?"":null, tweened:c.type==="LABEL"||c.type==="FRAME_SCRIPT"?null:false });
     const fresh=c=>{ const name=L.some(l=>l.name===c.name)?(c.name||c.type)+" copy":(c.name||c.type), l={ id:edUid(), name:name, type:c.type, kind:c.kind||null, hidden:false, locked:false, keyframes:[blank(c)] };
@@ -490,6 +491,7 @@
     const d=TRAIL.data; let found=null; l.keyframes.forEach(q=>{ if(q.symbol&&!found) found=q.symbol; });
     if(!found) Object.keys(d.moves).forEach(n=>(d.moves[n].layers||[]).forEach(x=>{ if(found||x.type!==l.type||(x.kind||null)!==(l.kind||null)) return; x.keyframes.forEach(q=>{ if(q.symbol&&!found) found=q.symbol; }); }));
     if(found){ const s=JSON.parse(JSON.stringify(found)); return l.type==="IMAGE"?Object.assign(s, { scaleX:Math.abs(s.scaleX==null?1:s.scaleX), scaleY:Math.abs(s.scaleY==null?1:s.scaleY), rotation:0 }):s; }      // (a picture its size, not turned or flipped as that one is)
+    if(l.kind==="ITEM_BOX") return { alpha:0.5, color:"0xffff00", pivotX:2, pivotY:22, pluginMetadata:{}, rotation:0, scaleX:4, scaleY:22, type:"COLLISION_BOX", x:-2, y:-42 };      // (turned about its foot, where the item is held)
     if(l.type==="COLLISION_BOX") return { alpha:0.5, color:"0xff0000", pivotX:10, pivotY:10, pluginMetadata:{}, rotation:0, scaleX:20, scaleY:20, type:"COLLISION_BOX", x:-10, y:-40 };
     if(l.type==="COLLISION_BODY") return { alpha:0.5, color:"0xffa53c", foot:0, head:86, hipWidth:40, hipXOffset:0, hipYOffset:0, pluginMetadata:{}, type:"COLLISION_BODY" };
     if(l.type==="POINT") return { alpha:1, color:"0x9999ff", pluginMetadata:{}, rotation:0, type:"POINT", x:0, y:-20 };
@@ -508,18 +510,38 @@
       ED.sel={ kind:"layer", id:l.id }; trailVars(); trailLanes(); trailStage(); histMark(); };
     im.src=f.url;
   }
-  const ED_BOXES=["HIT_BOX","HURT_BOX","GRAB_BOX","LEDGE_GRAB_BOX","REFLECT_BOX","ABSORB_BOX","COUNTER_BOX","CUSTOM_BOX_A","CUSTOM_BOX_B","CUSTOM_BOX_C","NONE"];
-  const ED_STAGE_BOXES=["CAMERA_BOX","CAMERA_ANCHOR_BOX","DEATH_BOX","NONE"], ED_STAGE_POINTS=["ENTRANCE_POINT","RESPAWN_POINT","SHADOW_LIGHT_POINT"], ED_LINK_POINTS=["AUTOLINK_POINT","CUSTOM_BOX_A","CUSTOM_BOX_B","CUSTOM_BOX_C"];
-  function edLayerMenu(at){         // the kinds of layer the open animation can have: a stage has its own boxes and points, and everything else the rest
-    const say=k=>k.toLowerCase().replace(/_/g, " ").replace(/\b./g, c=>c.toUpperCase());
-    const d=TRAIL.data, why=trailKitWhyNot(), trail=d&&!why?[{ label:"Trail", act:()=>trailLayerAdd() }]:[];
-    const stage=stageOpen(), pieces=stage&&edCan("stagePieces"), boxes=pieces?ED_STAGE_BOXES:stage?[]:ED_BOXES, all=edCan("points")&&((d&&d.formatKeys||{}).entity||{})["layers/[]/pluginMetadata/com.fraymakers.FraymakersMetadata/pointType"]||[];
-    // (a package's stage keeps any point as a named clip its code reads, so it is offered the others too)
-    const points=all.filter(k=>stage?ED_STAGE_POINTS.includes(k)||(!pieces&&!ED_LINK_POINTS.includes(k)):!ED_STAGE_POINTS.includes(k)&&(edCan("autolinkPoints")||!ED_LINK_POINTS.includes(k)));
-    ctxOpen(at, [{ title:"New Layer" }, { label:"Picture", act:()=>edLayerAdd("IMAGE") }, { label:"Frame Script", act:()=>edLayerAdd("FRAME_SCRIPT") }, { label:"Label", act:()=>edLayerAdd("LABEL") }].concat(edCan("collisionBody")&&!stage?[{ label:"Collision Body", act:()=>edLayerAdd("COLLISION_BODY") }]:[]).concat(pieces?[{ label:"Line Segment", act:()=>edLineAdd() }]:[]).concat(trail, boxes.length?[{ sep:1 }, { title:"Collision Box" }]:[], boxes.map(k=>({ label:say(k), act:()=>edLayerAdd("COLLISION_BOX", k) })))
-      .concat(points.length?[{ sep:1 }, { title:"Point" }]:[], points.map(k=>({ label:say(k), act:()=>edLayerAdd("POINT", k) }))));
+  // the boxes only SSF2 has, and what a package calls each (`OWN_BOXES`)
+  const ED_OWN_BOXES={ ITEM_BOX:"itemBox", CAM_BOX:"camBox", CATCH_BOX:"catchBox", HOMING_BOX:"homing", PLOCK_BOX:"pLockBox", SHIELD_BOX:"shieldBox", SHIELD_PROJECTILE_BOX:"shieldProjectileBox", SHIELD_ATTACK_BOX:"shieldAttackBox", HAT_BOX:"hatBox", RANGE_BOX:"range" };
+  const ED_LINK_POINTS=["AUTOLINK_POINT","CUSTOM_BOX_A","CUSTOM_BOX_B","CUSTOM_BOX_C"];
+  // the boxes and points New Layer offers: [box or point, kind, what the project's format needs for it (`edCan`)]. a stage has
+  // its own, and everything else the rest
+  const ED_KINDS=[
+    ["box", "HIT_BOX"], ["box", "HURT_BOX"], ["box", "GRAB_BOX"], ["box", "LEDGE_GRAB_BOX"], ["box", "REFLECT_BOX"], ["box", "ABSORB_BOX"], ["box", "COUNTER_BOX"],
+    ["box", "SHIELD_BOX", "ownBoxes"], ["box", "SHIELD_PROJECTILE_BOX", "ownBoxes"], ["box", "HOMING_BOX", "ownBoxes"], ["box", "PLOCK_BOX", "ownBoxes"],
+    ["box", "ITEM_BOX", "ownBoxes"], ["box", "CATCH_BOX", "ownBoxes"], ["box", "HAT_BOX", "ownBoxes"], ["box", "CAM_BOX", "ownBoxes"],
+    ["box", "CUSTOM_BOX_A"], ["box", "CUSTOM_BOX_B"], ["box", "CUSTOM_BOX_C"], ["box", "NONE", "plainKinds"],
+    ["point", "AUTOLINK_POINT", "autolinkPoints"], ["point", "GRAB_HOLD_POINT", "points"], ["point", "LEDGE_HOLD_POINT", "plainKinds"],
+    ["point", "CUSTOM_BOX_A", "autolinkPoints"], ["point", "CUSTOM_BOX_B", "autolinkPoints"], ["point", "CUSTOM_BOX_C", "autolinkPoints"], ["point", "PIVOT_POINT", "plainKinds"],
+  ];
+  const ED_STAGE_KINDS=[
+    ["box", "CAMERA_BOX", "stagePieces"], ["box", "CAMERA_ANCHOR_BOX", "stagePieces"], ["box", "DEATH_BOX", "stagePieces"], ["box", "NONE", "stagePieces"],
+    ["point", "ENTRANCE_POINT", "points"], ["point", "RESPAWN_POINT", "points"], ["point", "SHADOW_LIGHT_POINT", "stagePieces"], ["point", "PIVOT_POINT", "ownBoxes"],
+  ];
+  function edKindSay(kind, type){   // a kind as it is shown. (a package's stage keeps a point as a clip its code finds by the layer's name)
+    const own={ CAM_BOX:"Camera Box", PLOCK_BOX:"Projectile Lock Box", SHIELD_PROJECTILE_BOX:"Projectile Shield Box", SHIELD_ATTACK_BOX:"Attack Shield Box" }[kind]; if(own) return own;
+    if(kind==="PIVOT_POINT"&&edCan("ownBoxes")&&stageOpen()) return "Named Point";
+    return String(type==="POINT"?kind.replace("_BOX_", "_POINT_"):kind).toLowerCase().replace(/_/g, " ").replace(/\b./g, c=>c.toUpperCase());
   }
-  const ED_HUE = { HURT_BOX:"240,214,110", HIT_BOX:"235,96,96", GRAB_BOX:"190,120,235", LEDGE_GRAB_BOX:"120,210,160", REFLECT_BOX:"110,200,230", ABSORB_BOX:"230,140,190", COUNTER_BOX:"110,140,240", NONE:"156,151,139",
+  function edLayerMenu(at){         // the kinds of layer the open animation can have, its boxes in one menu and its points in another
+    const d=TRAIL.data, why=trailKitWhyNot(), stage=stageOpen(), one=(label, type, kind, hint)=>({ label:label, hint:hint, act:()=>edLayerAdd(type, kind) });
+    const top=[{ title:"New Layer" }, one("Picture", "IMAGE"), one("Frame Script", "FRAME_SCRIPT"), one("Label", "LABEL"), !stage&&edCan("collisionBody")?one("Collision Body", "COLLISION_BODY"):null,
+      stage&&edCan("stagePieces")?{ label:"Line Segment", act:()=>edLineAdd() }:null, d&&!why?{ label:"Trail", act:()=>trailLayerAdd() }:null].filter(Boolean);
+    const of=(what, type)=>(stage?ED_STAGE_KINDS:ED_KINDS).filter(k=>k[0]===what&&(!k[2]||edCan(k[2]))).map(k=>one(edKindSay(k[1], type), type, k[1], ED_OWN_BOXES[k[1]]));
+    const more=[{ label:"Boxes", sub:of("box", "COLLISION_BOX") }, { label:"Points", sub:of("point", "POINT") }].filter(m=>m.sub.length);
+    ctxOpen(at, top.concat(more.length?[{ sep:1 }]:[], more));
+  }
+  const ED_HUE = { HURT_BOX:"240,214,110", HIT_BOX:"235,96,96", GRAB_BOX:"190,120,235", LEDGE_GRAB_BOX:"120,210,160", REFLECT_BOX:"110,200,230", ABSORB_BOX:"230,140,190", COUNTER_BOX:"110,140,240",
+    ITEM_BOX:"160,210,90", CAM_BOX:"200,200,220", CATCH_BOX:"90,200,190", HOMING_BOX:"240,150,80", PLOCK_BOX:"245,120,150", SHIELD_BOX:"100,180,250", SHIELD_PROJECTILE_BOX:"130,160,215", SHIELD_ATTACK_BOX:"80,150,225", HAT_BOX:"210,170,240", RANGE_BOX:"185,180,120", NONE:"156,151,139",
     IMAGE:"110,110,104", LABEL:"156,151,139", FRAME_SCRIPT:"95,176,122", COLLISION_BODY:"255,165,60", POINT:"242,240,232" };      // (POINT is the theme's ink: tcRead keeps it so)
   function edHue(layer){
     if(layer.type==="COLLISION_BOX"&&layer.kind&&layer.kind.indexOf("CUSTOM")===0){ const k=trailBoxKey(layer.kind), i=(TRAIL.kinds||[]).indexOf(k), own=CUSTOM_KINDS.map(trailBoxKey).indexOf(k); return TRAIL_COLORS[(i<0?Math.max(0, own):i)%TRAIL_COLORS.length]; }
@@ -623,7 +645,7 @@
   }
   // a change: made on the page at once, kept as an unsaved edit, and written into the entity on Save
   // the game reads a box layer by its name as well as its kind (a custom box B layer is one named customboxb...), so a box layer keeps that start, and so do an autolink point and a custom box's
-  function edBoxPrefix(l){ return l&&l.kind&&(l.type==="COLLISION_BOX"||(l.type==="POINT"&&ED_LINK_POINTS.includes(l.kind)))?l.kind==="CAMERA_ANCHOR_BOX"?"Camera Anchor Box":String(l.kind).toLowerCase().replace(/_/g, ""):""; }
+  function edBoxPrefix(l){ return l&&l.kind&&!ED_OWN_BOXES[l.kind]&&(l.type==="COLLISION_BOX"||(l.type==="POINT"&&ED_LINK_POINTS.includes(l.kind)))?l.kind==="CAMERA_ANCHOR_BOX"?"Camera Anchor Box":String(l.kind).toLowerCase().replace(/_/g, ""):""; }
   function edBoxName(l, name){ const p=edBoxPrefix(l); return !p||name.indexOf(p)===0?name:p+" "+name; }
   // a keyframe's symbol, made its own: one other keyframes show too is copied first, under an id of its own
   function edOwnSym(now, s){
@@ -975,7 +997,7 @@
       }
       box.innerHTML=bh; $("trail-info").style.display="none"; $("trail-ins-title").textContent="Batch Properties"; return;
     }
-    let h="<div class='tv-h'>"+trailEsc(l.name||l.type)+"</div><div class='tv-sub'>"+trailEsc(String(l.type).replace(/_/g," ").toLowerCase())+(l.kind?" · "+trailEsc(String(l.kind).replace(/_/g," ").toLowerCase()):"")+"</div>";
+    let h="<div class='tv-h'>"+trailEsc(l.name||l.type)+"</div><div class='tv-sub'>"+trailEsc(String(l.type).replace(/_/g," ").toLowerCase())+(l.kind?" · "+trailEsc(edKindSay(l.kind, l.type).toLowerCase()):"")+"</div>";
     let lay="<div class='l-label'>Layer</div><table class='tv-vars'>"+row("name", "<input value=\""+esc(l.name||"")+"\" onchange=\"edSet('layers',"+jsArg(l.id)+",{name:this.value})\">")
       +row("hidden", "<select onchange=\"edSet('layers',"+jsArg(l.id)+",{hidden:this.value==='yes'})\"><option"+(l.hidden?" selected":"")+">yes</option><option"+(l.hidden?"":" selected")+">no</option></select>")
       +row("locked", "<select onchange=\"edSet('layers',"+jsArg(l.id)+",{locked:this.value==='yes'})\"><option"+(l.locked?" selected":"")+">yes</option><option"+(l.locked?"":" selected")+">no</option></select>")

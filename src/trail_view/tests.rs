@@ -443,7 +443,7 @@ fn stats_already_under_a_name_are_kept() {
 fn animations_are_made_copied_renamed_and_deleted() {
     let mut e = json!({ "animations": [{ "$id": "a", "name": "idle", "layers": ["l"], "pluginMetadata": {} }], "layers": [{ "$id": "l", "keyframes": ["k"], "name": "Image", "type": "IMAGE" }],
         "keyframes": [{ "$id": "k", "length": 4, "symbol": "s" }], "symbols": [{ "$id": "s", "x": 3 }] });
-    animation_op(&mut e, &json!({ "do": "duplicate", "name": "idle", "to": "walk" })).unwrap();
+    animation_op(&mut e, &json!({ "do": "duplicate", "name": "idle", "to": "walk" }), None).unwrap();
     assert_eq!((e["animations"].as_array().unwrap().len(), e["layers"].as_array().unwrap().len(), e["keyframes"].as_array().unwrap().len(), e["symbols"].as_array().unwrap().len()), (2, 2, 2, 2));
     let copy = &e["animations"][1];
     assert!(copy["name"] == "walk" && copy["$id"] != "a" && copy["layers"][0] != "l");
@@ -455,19 +455,19 @@ fn animations_are_made_copied_renamed_and_deleted() {
     // (and what its layers say of each other is said of the copies)
     let mut masked = json!({ "animations": [{ "$id": "a", "name": "idle", "layers": ["l", "m"] }], "keyframes": [], "symbols": [],
         "layers": [{ "$id": "l", "keyframes": [], "pluginMetadata": { "p": { "maskedBy": "m", "shadowLayerIds": ["m", "elsewhere"] } } }, { "$id": "m", "keyframes": [] }] });
-    animation_op(&mut masked, &json!({ "do": "duplicate", "name": "idle", "to": "walk" })).unwrap();
+    animation_op(&mut masked, &json!({ "do": "duplicate", "name": "idle", "to": "walk" }), None).unwrap();
     let ids = masked["animations"][1]["layers"].clone();
     let copy = masked["layers"].as_array().unwrap().iter().find(|l| l["$id"] == ids[0]).unwrap();
     assert_eq!(copy["pluginMetadata"]["p"], json!({ "maskedBy": ids[1], "shadowLayerIds": [ids[1], "elsewhere"] }));
     assert!(masked["layers"].as_array().unwrap().iter().any(|l| l["$id"] == ids[1]) && masked["layers"][0]["pluginMetadata"]["p"]["maskedBy"] == "m");
-    assert!(animation_op(&mut e, &json!({ "do": "rename", "name": "walk", "to": "idle" })).is_err());
-    animation_op(&mut e, &json!({ "do": "rename", "name": "walk", "to": "run" })).unwrap();
-    animation_op(&mut e, &json!({ "do": "new", "name": "jump" })).unwrap();
+    assert!(animation_op(&mut e, &json!({ "do": "rename", "name": "walk", "to": "idle" }), None).is_err());
+    animation_op(&mut e, &json!({ "do": "rename", "name": "walk", "to": "run" }), None).unwrap();
+    animation_op(&mut e, &json!({ "do": "new", "name": "jump" }), None).unwrap();
     assert!(e["animations"][2]["name"] == "jump" && e["animations"][2]["layers"] == json!([]));
-    animation_op(&mut e, &json!({ "do": "delete", "name": "run" })).unwrap();
+    animation_op(&mut e, &json!({ "do": "delete", "name": "run" }), None).unwrap();
     // the first one's own layer, keyframe and symbol are all that is left
     assert_eq!((e["layers"].clone(), e["keyframes"][0]["$id"].clone(), e["symbols"][0]["$id"].clone(), e["symbols"].as_array().unwrap().len()), (json!([{ "$id": "l", "keyframes": ["k"], "name": "Image", "type": "IMAGE" }]), json!("k"), json!("s"), 1));
-    assert!(animation_op(&mut e, &json!({ "do": "delete", "name": "run" })).is_err());
+    assert!(animation_op(&mut e, &json!({ "do": "delete", "name": "run" }), None).is_err());
 }
 
 #[test]
@@ -1290,14 +1290,41 @@ fn an_animation_change_keeps_the_rest_of_the_entity_text() {
     let text = "{\n  \"animations\": [\n    {\n      \"$id\": \"a1\",\n      \"layers\": [],\n      \"name\": \"jab\",\n      \"pluginMetadata\": {}\n    }\n  ],\n  \"id\": \"hero\",\n  \"keyframes\": [],\n  \"layers\": [],\n  \"odd\": 1.50,\n  \"symbols\": []\n}";
     let before: Value = serde_json::from_str(text).unwrap();
     let mut after = before.clone();
-    animation_op(&mut after, &json!({ "do": "rename", "name": "jab", "to": "poke" })).unwrap();
+    animation_op(&mut after, &json!({ "do": "rename", "name": "jab", "to": "poke" }), None).unwrap();
     let out = save::entity_text_changed(text, &before, &after).unwrap();
     assert!(out.contains("\"odd\": 1.50") && out.contains("\"poke\""));
     let mut dup = after.clone();
-    animation_op(&mut dup, &json!({ "do": "duplicate", "name": "poke", "to": "poke2" })).unwrap();
+    animation_op(&mut dup, &json!({ "do": "duplicate", "name": "poke", "to": "poke2" }), None).unwrap();
     let out2 = save::entity_text_changed(&out, &after, &dup).unwrap();
     assert_eq!(serde_json::from_str::<Value>(&out2).unwrap(), dup);
     assert!(out2.contains("\"odd\": 1.50"));
+}
+
+/// a box only SSF2 has is saved as the type Fraymakers has nearest it and as what it is, in a project kept in SSF2 alone;
+/// a project of the other format that has one (its animation copied there) shows its Fraymakers type
+#[test]
+fn a_box_only_ssf2_has_is_saved_in_its_own_projects() {
+    const META: &str = ssf2_converter::image_map::META;
+    let dir = std::env::temp_dir().join(format!("peptide-own-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("library/entities")).unwrap();
+    let (project, at) = (dir.join("a.fraytools"), dir.join("library/entities/Hero.entity"));
+    std::fs::write(&at, serde_json::to_string_pretty(&json!({ "id": "hero", "animations": [{ "$id": "a", "name": "jab", "layers": ["n"] }], "keyframes": [{ "$id": "k", "type": "COLLISION_BOX", "length": 1, "symbol": null }],
+        "layers": [{ "$id": "n", "name": "none0", "type": "COLLISION_BOX", "hidden": false, "locked": false, "keyframes": ["k"], "pluginMetadata": { "com.fraymakers.FraymakersMetadata": { "collisionBoxType": "NONE", "index": 0 } } }], "symbols": [] })).unwrap()).unwrap();
+    let layer = |id: &str, kind: &str| json!({ "id": id, "name": id, "type": "COLLISION_BOX", "kind": kind, "keyframes": [{ "id": format!("{id}-k"), "length": 1, "symbol": null }] });
+    let shape = json!({ "shape": { "animation": "jab", "layers": [{ "id": "n", "name": "none0", "type": "COLLISION_BOX", "kind": "NONE", "keyframes": [{ "id": "k", "length": 1, "symbol": null }] },
+        layer("item", "ITEM_BOX"), layer("item2", "ITEM_BOX"), layer("hat", "HAT_BOX"), layer("lock", "PLOCK_BOX")] } });
+    assert!(super::save::prepare_entity(&project, "Hero", &[&shape]).unwrap_err().contains("ownBoxes"));
+    std::fs::write(dir.join("peptide.json"), r#"{ "native": "ssf2" }"#).unwrap();
+    let (_, _, text) = super::save::prepare_entity(&project, "Hero", &[&shape]).unwrap();
+    let after: Value = serde_json::from_str(&text).unwrap();
+    let says: Vec<Value> = after["layers"].as_array().unwrap()[1..].iter().map(|l| { let m = &l["pluginMetadata"]; let f = &m["com.fraymakers.FraymakersMetadata"]; json!([f["collisionBoxType"], m[META]["box"], f["index"]]) }).collect();
+    assert_eq!(json!(says), json!([["NONE", "ITEM_BOX", 0], ["NONE", "ITEM_BOX", 1], ["CUSTOM_BOX_A", "HAT_BOX", 0], ["NONE", "PLOCK_BOX", 0]]));
+    std::fs::write(&at, text).unwrap();
+    let kinds = || -> Vec<String> { (["\"kind\":\"ITEM_BOX\"", "\"kind\":\"HAT_BOX\"", "\"kind\":\"CUSTOM_BOX_A\""]).iter().filter(|k| super::anim_json(&project, "Hero::jab", &HashMap::new()).unwrap().replace(' ', "").contains(**k)).map(|k| k[8..k.len() - 1].to_string()).collect() };
+    assert_eq!(kinds(), ["ITEM_BOX", "HAT_BOX"]);
+    std::fs::remove_file(dir.join("peptide.json")).unwrap();
+    assert_eq!(kinds(), ["CUSTOM_BOX_A"]);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// a custom box's point takes its kind as a box does, so no trail is given it

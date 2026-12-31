@@ -47,6 +47,9 @@ fn box_type_specialty_boxes() {
     assert_eq!(BoxType::from_instance_name("ledgeBox"), Some(BoxType::LedgeBox));
     assert_eq!(BoxType::from_instance_name("ledgegrabbox"), Some(BoxType::LedgeBox));
     assert_eq!(BoxType::from_instance_name("itemBox"), Some(BoxType::ItemBox));
+    // (these collide with nothing)
+    for name in ["camBox", "catchBox2", "pLockBox", "homing", "homing2", "range", "range2"] { assert_eq!(BoxType::from_instance_name(name), Some(BoxType::InertBox), "{name}"); }
+    assert_eq!(BoxType::from_instance_name("homingMissile"), None);
 }
 
 #[test]

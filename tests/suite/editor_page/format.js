@@ -4,10 +4,10 @@ const fs=require('fs'), vm=require('vm'), assert=require('assert'), R=process.ar
 const grab=(t, a)=>{ const i=t.indexOf(a); if(i<0) throw Error('the page has no '+a); const m=/\n  (?=function |\/\/ |const |let |window\.)/g; m.lastIndex=i; const e=m.exec(t); return t.slice(i, e?e.index:t.length); };
 const POINTS='layers/[]/pluginMetadata/com.fraymakers.FraymakersMetadata/pointType';
 const manifest={ resourceId:'thing', content:[{ id:'hero', type:'character', name:'Hero', scriptId:'heroScript' }] };
-let menu=[], stage=true;
-const ctx={ TRAIL:{ data:{ projectFile:'a.fraytools', formatKeys:{ entity:{ [POINTS]:['AUTOLINK_POINT', 'CUSTOM_BOX_A', 'ENTRANCE_POINT', 'PIVOT_POINT'] } } } }, PAL_ICONS:{}, trailEsc:String, trailKitWhyNot:()=>'no', stageOpen:()=>stage, ctxOpen:(at, list)=>{ menu=list.map(i=>i.label||i.title); }, projNow:f=>f.endsWith('manifest.json')?manifest:{ publishFolders:[] } };
+let menu=[], cats=[], stage=true;
+const ctx={ TRAIL:{ data:{ projectFile:'a.fraytools', formatKeys:{ entity:{ [POINTS]:['AUTOLINK_POINT', 'CUSTOM_BOX_A', 'ENTRANCE_POINT', 'PIVOT_POINT'] } } } }, PAL_ICONS:{}, trailEsc:String, trailKitWhyNot:()=>'no', stageOpen:()=>stage, ctxOpen:(at, list)=>{ cats=list.filter(i=>i.sub).map(i=>[i.label, i.sub.map(k=>k.label)]); menu=list.flatMap(i=>i.sub?i.sub.map(k=>k.label):[i.label||i.title]); }, projNow:f=>f.endsWith('manifest.json')?manifest:{ publishFolders:[] } };
 vm.createContext(ctx);
-vm.runInContext([...['const ED_BOXES=', 'const ED_STAGE_BOXES=', 'function edLayerMenu('].map(n=>grab(text.editor, n)),
+vm.runInContext([...['const ED_OWN_BOXES=', 'const ED_LINK_POINTS=', 'const ED_KINDS=', 'const ED_STAGE_KINDS=', 'function edKindSay(', 'function edLayerMenu('].map(n=>grab(text.editor, n)),
   ...['function edCan(', 'const PROJ_MANIFEST=', 'const PROJ_FORMS=', 'function projFormOf(', 'function projTests(', 'function projPropsHtml('].map(n=>grab(text.project_palette, n))].join('\n;'), ctx);
 const offered=can=>{ ctx.TRAIL.data.can={ points:can, stagePieces:can, manifestLinks:can }; ctx.edLayerMenu(); return [menu, ctx.projPropsHtml()]; };
 
@@ -22,12 +22,15 @@ const [all, settings]=offered(true), [some, few]=offered(false);
 ["'name'", "'description'", 'Publish folders'].forEach(t=>assert(settings.includes(t)&&few.includes(t), t));
 
 // (each kind of layer on what it is for: a stage's own on a stage, the rest on everything else, and in a package only what it can keep)
-const kinds=['Collision Body', 'Autolink Point', 'Pivot Point', 'Entrance Point', 'Camera Anchor Box', 'Absorb Box', 'Counter Box', 'Hurt Box'];
+const same=(a, b)=>assert.strictEqual(JSON.stringify(a), JSON.stringify(b));      // (what the page makes is of its own realm)
+const kinds=['Collision Body', 'Autolink Point', 'Pivot Point', 'Named Point', 'Entrance Point', 'Shadow Light Point', 'Camera Anchor Box', 'Absorb Box', 'Counter Box', 'Hurt Box', 'None', 'Item Box', 'Homing Box', 'Shield Box'];
 const has=(on, can)=>{ stage=on; ctx.TRAIL.data.can=can; ctx.edLayerMenu(); return kinds.filter(k=>menu.includes(k)); };
-const fm={ points:true, autolinkPoints:true, stagePieces:true, collisionBody:true }, ssf2={ points:true };
-assert.deepStrictEqual(has(false, fm), ['Collision Body', 'Autolink Point', 'Pivot Point', 'Absorb Box', 'Counter Box', 'Hurt Box']);
-assert.strictEqual(menu.filter(l=>l==='Custom Box A').length, 2);
-assert(menu.indexOf('Collision Box')<menu.indexOf('Point'));
-assert.deepStrictEqual(has(true, fm), ['Entrance Point', 'Camera Anchor Box']);
-assert.deepStrictEqual(has(false, ssf2), ['Pivot Point', 'Absorb Box', 'Counter Box', 'Hurt Box']);
-assert.deepStrictEqual(has(true, ssf2), ['Pivot Point', 'Entrance Point']);
+const fm={ points:true, autolinkPoints:true, stagePieces:true, collisionBody:true, plainKinds:true }, ssf2={ points:true, ownBoxes:true };
+const own=['Shield Box', 'Projectile Shield Box', 'Homing Box', 'Projectile Lock Box', 'Item Box', 'Catch Box', 'Hat Box', 'Camera Box'];
+const shared=['Hit Box', 'Hurt Box', 'Grab Box', 'Ledge Grab Box', 'Reflect Box', 'Absorb Box', 'Counter Box'], custom=['Custom Box A', 'Custom Box B', 'Custom Box C'];
+same(has(false, fm), ['Collision Body', 'Autolink Point', 'Pivot Point', 'Absorb Box', 'Counter Box', 'Hurt Box', 'None']);
+same(cats, [['Boxes', shared.concat(custom, 'None')], ['Points', ['Autolink Point', 'Grab Hold Point', 'Ledge Hold Point', 'Custom Point A', 'Custom Point B', 'Custom Point C', 'Pivot Point']]]);
+has(true, fm); same(cats, [['Boxes', ['Camera Box', 'Camera Anchor Box', 'Death Box', 'None']], ['Points', ['Entrance Point', 'Respawn Point', 'Shadow Light Point']]]);
+same(has(false, ssf2), ['Absorb Box', 'Counter Box', 'Hurt Box', 'Item Box', 'Homing Box', 'Shield Box']);
+same(cats, [['Boxes', shared.concat(own, custom)], ['Points', ['Grab Hold Point']]]);
+has(true, ssf2); same(cats, [['Points', ['Entrance Point', 'Respawn Point', 'Named Point']]]);

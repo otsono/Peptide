@@ -418,6 +418,23 @@ fn entities_of(dir: &Path) -> Result<Vec<(String, Value)>> {
     }).collect()
 }
 
+/// which layers of a project kept in SSF2 are boxes only SSF2 has, as it was imported: each one's kind, by the layer's id.
+/// none of any other project's
+pub fn own_boxes(dir: &Path) -> Option<std::collections::HashMap<String, &'static str>> {
+    require(dir, "ownBoxes").ok()?;
+    // (the names alone, as the frames beside them are most of the file)
+    #[derive(serde::Deserialize)] struct Of { layer: String, name: String }
+    #[derive(serde::Deserialize)] struct Was { read: Of }
+    let kept: Vec<Was> = std::fs::read(dir.join("source").join(BOXES)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+    Some(kept.into_iter().filter_map(|k| Some((k.read.layer, ssf2_converter::sprite_parser::own_box(&k.read.name)?))).collect())
+}
+
+/// when what `own_boxes` says last changed, and its size. none where a project has none
+pub fn own_boxes_stamp(dir: &Path) -> Option<(std::time::SystemTime, u64)> {
+    require(dir, "ownBoxes").ok()?;
+    Some(std::fs::metadata(dir.join("source").join(BOXES)).ok().and_then(|m| Some((m.modified().ok()?, m.len()))).unwrap_or((std::time::UNIX_EPOCH, 0)))
+}
+
 /// where a project native to SSF2 keeps its import's image layers (`image_map::Images`), within `source/`
 const IMAGES: &str = "images.json";
 
@@ -2537,7 +2554,9 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
     // clips are set to play, which can make new ones)
     let (swf, boxes, boxes_not) = {
         let entities = added.planned(&entities);
-        let plan = ssf2_converter::box_map::plan(&record.boxes, &entities, &added.fresh, &ssf2_converter::image_map::spots(&record.images))?;
+        let mut placed = ssf2_converter::box_map::names_placed(&swf)?;
+        for c in &apart.changes { if let ssf2_converter::box_map::Change::Copy { of, id, .. } = c { let on = placed.get(of).cloned().unwrap_or_default(); placed.insert(*id, on); } }
+        let plan = ssf2_converter::box_map::plan(&record.boxes, &entities, &added.fresh, &ssf2_converter::image_map::spots(&record.images), &placed)?;
         let pictures = ssf2_converter::image_map::plan(&record.images, &entities, &painters, &added.fresh)?;
         let changes: Vec<ssf2_converter::box_map::Change> = apart.changes.iter().chain(&lengths).chain(&plan.changes).chain(&pictures.changes).cloned().collect();
         let changes = crate::native_split::once(changes, &entities);
@@ -3282,6 +3301,126 @@ pub(crate) mod tests {
         let s = by_id(&mut got, "keyframes", &k)["symbol"].clone();
         let s = by_id(&mut got, "symbols", &s);
         assert!((num_of(s, "x") + num_of(s, "scaleX") / 2.0 + 20.0).abs() < 0.06 && (num_of(s, "y") + num_of(s, "scaleY") / 2.0 + 30.0).abs() < 0.06, "{s}");
+    }
+
+    /// a box only SSF2 has is read as what it is, in a project imported before that was kept too, and one put in is in the
+    /// package under its own name
+    #[test]
+    fn a_box_only_ssf2_has_is_that_box_in_the_package() {
+        use std::collections::{BTreeMap, BTreeSet};
+        use ssf2_converter::{box_map::own_kind, sprite_parser::{own_box_type, OWN_BOXES}};
+        let boxed = Fighter::hero().edit(|f| { let g = f.of("grab"); for (i, (_, name)) in OWN_BOXES.iter().enumerate() { let x = i as f64 * 6.0; *g = g.clone().boxed(name, [x, -40.0, x + 10.0, -20.0], 1, 3); } });
+        let mine = Imported::new("hero", boxed.package(), &[]).copy("own boxes");
+        let kinds = |e: &Value, anim: &str| -> BTreeMap<String, String> {
+            let on = layers_on(e, anim, "COLLISION_BOX");
+            e["layers"].as_array().unwrap().iter().filter(|l| on.iter().any(|i| l["$id"] == i.as_str())).filter_map(|l| Some((own_kind(l)?.to_string(), l["pluginMetadata"]["com.fraymakers.FraymakersMetadata"]["collisionBoxType"].as_str()?.to_string()))).collect()
+        };
+        let all: BTreeMap<String, String> = OWN_BOXES.iter().map(|(k, _)| (k.to_string(), own_box_type(k).unwrap().to_string())).collect();
+        let was = mine.json(MAIN);
+        assert_eq!(kinds(&was, "grab"), all);
+        // (as the editor reads a project that doesn't say)
+        let mut bare = was.clone();
+        for l in bare["layers"].as_array_mut().unwrap() { l["pluginMetadata"].as_object_mut().unwrap().remove(ssf2_converter::image_map::META); }
+        std::fs::write(mine.dir.join(MAIN), bare.to_string()).unwrap();
+        let stem = Path::new(MAIN).file_stem().unwrap().to_str().unwrap();
+        let read = || -> BTreeSet<String> {
+            let v: Value = serde_json::from_str(&crate::trail_view::anim_json(&mine.project, &format!("{stem}::grab"), &Default::default()).unwrap()).unwrap();
+            let mut out = BTreeSet::new();
+            fn seek(v: &Value, out: &mut BTreeSet<String>) { match v { Value::Object(m) => { if let Some(k) = m.get("keyframes").and(m.get("kind")).and_then(Value::as_str) { out.insert(k.into()); } m.values().for_each(|x| seek(x, out)) } Value::Array(a) => a.iter().for_each(|x| seek(x, out)), _ => () } }
+            seek(&v, &mut out);
+            out
+        };
+        assert!(all.keys().all(|k| read().contains(k)), "{:?}", read());
+        std::fs::write(mine.dir.join(MAIN), was.to_string()).unwrap();
+        // one of each put on another animation, and one of no kind
+        let mut e = was.clone();
+        let mut put = |id: &str, meta: Value, x: usize| {
+            e["layers"].as_array_mut().unwrap().push(json!({ "$id": id, "name": id, "type": "COLLISION_BOX", "keyframes": [format!("{id}-k")], "pluginMetadata": meta }));
+            e["keyframes"].as_array_mut().unwrap().push(json!({ "$id": format!("{id}-k"), "type": "COLLISION_BOX", "length": 2, "symbol": format!("{id}-s") }));
+            e["symbols"].as_array_mut().unwrap().push(json!({ "$id": format!("{id}-s"), "type": "COLLISION_BOX", "x": x, "y": -30, "scaleX": 10, "scaleY": 10, "pivotX": 5, "pivotY": if id == "ITEM_BOX" { 10 } else { 5 }, "rotation": 0 }));
+            e["animations"].as_array_mut().unwrap().iter_mut().find(|a| a["name"] == "a").unwrap()["layers"].as_array_mut().unwrap().push(json!(id));
+        };
+        for (i, (kind, fm)) in all.iter().enumerate() { put(kind, json!({ "com.fraymakers.FraymakersMetadata": { "collisionBoxType": fm, "index": 0 }, (ssf2_converter::image_map::META): { "box": kind } }), i * 12); }
+        let built = mine.with(&[(MAIN, e.to_string())]).1;
+        assert!(built.not_written().is_empty(), "{:?}", built.not_written());
+        let mut got = Imported::new("hero", std::fs::read(&built.path).unwrap(), &[]).copy("own boxes again").json(MAIN);
+        assert_eq!((kinds(&got, "a"), kinds(&got, "grab")), (all.clone(), all.clone()));
+        for (i, kind) in all.keys().enumerate().filter(|(_, k)| *k != "ITEM_BOX") {
+            let id = got["layers"].as_array().unwrap().iter().find(|l| own_kind(l) == Some(kind) && layers_on(&got, "a", "COLLISION_BOX").iter().any(|i| l["$id"] == i.as_str())).unwrap()["$id"].clone();
+            let k = by_id(&mut got, "layers", &id)["keyframes"].as_array().unwrap().clone();
+            let s = k.iter().map(|k| by_id(&mut got, "keyframes", k)["symbol"].clone()).find(|s| s.is_string()).unwrap();
+            let s = by_id(&mut got, "symbols", &s);
+            assert!((num_of(s, "x") - i as f64 * 12.0).abs() < 0.06 && (num_of(s, "y") + 30.0).abs() < 0.06 && (num_of(s, "scaleX") - 10.0).abs() < 0.06, "{kind}: {s}");
+        }
+        let mut e = was.clone();
+        let mut l = e["layers"].as_array().unwrap().iter().find(|l| own_kind(l) == Some("ITEM_BOX")).unwrap().clone();
+        l["$id"] = json!("plain"); l["name"] = json!("none0"); l["pluginMetadata"].as_object_mut().unwrap().remove(ssf2_converter::image_map::META);
+        l["keyframes"] = json!(["plain-k"]);
+        e["keyframes"].as_array_mut().unwrap().push(json!({ "$id": "plain-k", "type": "COLLISION_BOX", "length": 2, "symbol": "plain-s" }));
+        e["symbols"].as_array_mut().unwrap().push(json!({ "$id": "plain-s", "type": "COLLISION_BOX", "x": 3, "y": -9, "scaleX": 10, "scaleY": 10, "pivotX": 5, "pivotY": 5, "rotation": 0 }));
+        e["layers"].as_array_mut().unwrap().push(l);
+        e["animations"].as_array_mut().unwrap().iter_mut().find(|a| a["name"] == "grab").unwrap()["layers"].as_array_mut().unwrap().push(json!("plain"));
+        assert!(matches!(&mine.with(&[(MAIN, e.to_string())]).1.not_written()[..], [one] if one.contains("a box with no kind")));
+    }
+
+    /// in a project imported before its layers said which box only SSF2 has they are, an animation copied keeps them, and a new
+    /// box takes no name of one its import made no layer of
+    #[test]
+    fn an_older_project_keeps_the_boxes_only_ssf2_has() {
+        use std::collections::BTreeSet;
+        use ssf2_converter::box_map::own_kind;
+        let boxed = Fighter::hero().edit(|f| { let g = f.of("grab"); for (i, name) in ["itemBox", "hatBox", "pLockBox", "shieldProjectileBox", "homing"].into_iter().enumerate() { let x = i as f64 * 6.0; *g = g.clone().boxed(name, [x, -40.0, x + 10.0, -20.0], 1, 3); } });
+        let mine = Imported::new("hero", boxed.package(), &[]).copy("older own boxes");
+        // (as it was imported then: no layer says its box, a homing box has none, and no record)
+        let mut e = mine.json(MAIN);
+        let homing: Vec<Value> = e["layers"].as_array().unwrap().iter().filter(|l| own_kind(l) == Some("HOMING_BOX")).map(|l| l["$id"].clone()).collect();
+        assert_eq!(homing.len(), 1);
+        for a in e["animations"].as_array_mut().unwrap() { a["layers"].as_array_mut().unwrap().retain(|l| !homing.contains(l)); }
+        e["layers"].as_array_mut().unwrap().retain(|l| !homing.contains(&l["$id"]));
+        for l in e["layers"].as_array_mut().unwrap() { if own_kind(l).is_some() { l["pluginMetadata"].as_object_mut().unwrap().remove(ssf2_converter::image_map::META); } }
+        std::fs::write(mine.dir.join(MAIN), serde_json::to_string_pretty(&e).unwrap()).unwrap();
+        let at = mine.dir.join("source").join(super::BOXES);
+        let mut kept: Value = serde_json::from_str(&std::fs::read_to_string(&at).unwrap()).unwrap();
+        kept.as_array_mut().unwrap().retain(|k| k["read"]["name"] != "homing");
+        std::fs::write(&at, kept.to_string()).unwrap();
+        let stem = Path::new(MAIN).file_stem().unwrap().to_str().unwrap();
+        let copy = |to: &str| crate::trail_view::library_op(&mine.project, &json!({ "op": "animation", "entity": stem, "do": "duplicate", "name": "grab", "to": to })).unwrap();
+        // (one copied then says nothing either)
+        copy("grab3");
+        let mut e = mine.json(MAIN);
+        for l in e["layers"].as_array_mut().unwrap() { if own_kind(l).is_some() { l["pluginMetadata"].as_object_mut().unwrap().remove(ssf2_converter::image_map::META); } }
+        let item = e["layers"].as_array().unwrap().iter().find(|l| l["name"] == "itembox0" && layers_on(&e, "grab3", "COLLISION_BOX").iter().any(|i| l["$id"] == i.as_str())).unwrap()["$id"].clone();
+        std::fs::write(mine.dir.join(MAIN), serde_json::to_string_pretty(&e).unwrap()).unwrap();
+        copy("grab2");
+        // (one copied now says it)
+        let e = mine.json(MAIN);
+        let on = layers_on(&e, "grab2", "COLLISION_BOX");
+        assert_eq!(e["layers"].as_array().unwrap().iter().filter(|l| own_kind(l).is_some() && on.iter().any(|i| l["$id"] == i.as_str())).count(), 4);
+        let (_, _, text) = crate::trail_view::prepare_entity(&mine.project, stem, &[&json!({ "list": "layers", "id": item, "set": { "name": "sword" } })]).unwrap();
+        std::fs::write(mine.dir.join(MAIN), text).unwrap();
+        let mut e = mine.json(MAIN);
+        assert!(e["layers"].as_array().unwrap().iter().any(|l| l["$id"] == item && l["name"] == "sword" && own_kind(l) == Some("ITEM_BOX")));
+        e["layers"].as_array_mut().unwrap().push(json!({ "$id": "h", "name": "homingbox0", "type": "COLLISION_BOX", "keyframes": ["h-k"], "pluginMetadata": { "com.fraymakers.FraymakersMetadata": { "collisionBoxType": "NONE", "index": 0 }, (ssf2_converter::image_map::META): { "box": "HOMING_BOX" } } }));
+        e["keyframes"].as_array_mut().unwrap().push(json!({ "$id": "h-k", "type": "COLLISION_BOX", "length": 2, "symbol": "h-s" }));
+        e["symbols"].as_array_mut().unwrap().push(json!({ "$id": "h-s", "type": "COLLISION_BOX", "x": 0, "y": -30, "scaleX": 10, "scaleY": 10, "pivotX": 5, "pivotY": 5, "rotation": 0 }));
+        e["animations"].as_array_mut().unwrap().iter_mut().find(|a| a["name"] == "grab").unwrap()["layers"].as_array_mut().unwrap().push(json!("h"));
+        std::fs::write(mine.dir.join(MAIN), serde_json::to_string_pretty(&e).unwrap()).unwrap();
+        let built = for_ssf2(&mine.project).unwrap();
+        assert!(built.not_written().is_empty(), "{:?}", built.not_written());
+        let package = std::fs::read(&built.path).unwrap();
+        let mine = Imported::new("hero", package, &[]).copy("older own boxes again");
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(mine.dir.join("source").join(super::BOXES)).unwrap()).unwrap();
+        let homing: BTreeSet<&str> = kept.as_array().unwrap().iter().filter_map(|k| k["read"]["name"].as_str()).filter(|n| n.starts_with("homing")).collect();
+        assert_eq!(homing, BTreeSet::from(["homing", "homing2"]));
+        let got = mine.json(MAIN);
+        let on = |anim: &str| -> Vec<String> {
+            let ids = layers_on(&got, anim, "COLLISION_BOX");
+            let mut k: Vec<String> = got["layers"].as_array().unwrap().iter().filter(|l| ids.iter().any(|i| l["$id"] == i.as_str())).filter_map(|l| own_kind(l).map(str::to_string)).collect();
+            k.sort();
+            k
+        };
+        assert_eq!(on("grab"), ["HAT_BOX", "HOMING_BOX", "HOMING_BOX", "ITEM_BOX", "PLOCK_BOX", "SHIELD_PROJECTILE_BOX"]);
+        for anim in ["grab2", "grab3"] { assert_eq!(on(anim), ["HAT_BOX", "ITEM_BOX", "PLOCK_BOX", "SHIELD_PROJECTILE_BOX"], "{anim}"); }
     }
 
     /// code put on an animation whose clip has none is said

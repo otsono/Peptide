@@ -396,7 +396,7 @@ pub(super) fn sync_shape(text: &mut String, shape: &Value) -> Result<(), String>
             None => {
                 // a layer of the same type (the same kind of box or point, if there is one) is what a new one is written as
                 let kind = l["kind"].as_str();
-                let of_kind = |v: &&Value| kind.is_some() && (v["pluginMetadata"][meta]["collisionBoxType"].as_str() == kind || v["pluginMetadata"][meta]["pointType"].as_str() == kind);
+                let of_kind = |v: &&Value| kind.is_some() && super::layer_kind(v) == kind;
                 let like = entity["layers"].as_array().into_iter().flatten().filter(|v| v["type"] == ty);
                 let mut made = like.clone().find(of_kind).or_else(|| like.clone().next()).cloned()
                     .unwrap_or_else(|| json!({ "hidden": false, "locked": false, "pluginMetadata": {}, "type": ty }));
@@ -408,14 +408,17 @@ pub(super) fn sync_shape(text: &mut String, shape: &Value) -> Result<(), String>
                 // (a frame script layer is in the language the page says, else the one it was written as)
                 if let Some(lang) = l["language"].as_str() { made["language"] = json!(lang); }
                 // its number among the boxes or points of its kind on this animation: the one the page gave it, else the first one free
-                let number = |v: &Value| (v["type"] == ty && (v["pluginMetadata"][meta]["collisionBoxType"].as_str() == kind || v["pluginMetadata"][meta]["pointType"].as_str() == kind)).then(|| v["pluginMetadata"][meta]["index"].as_i64()).flatten();
+                let number = |v: &Value| (v["type"] == ty && super::layer_kind(v) == kind).then(|| v["pluginMetadata"][meta]["index"].as_i64()).flatten();
                 let made_now: Vec<i64> = new_layers.iter().filter_map(number).collect();
                 let stays = |n: i64| had_layers.iter().any(|i| want_layers.contains(&i.as_str()) && layers.get(i).copied().and_then(number) == Some(n));
                 let asked = want.iter().filter(|o| o["id"] != lid && o["type"] == ty && o["kind"].as_str() == kind && !o["id"].as_str().is_some_and(|i| layers.contains_key(i))).filter_map(|o| o["index"].as_i64());
                 let used: Vec<i64> = had_layers.iter().filter_map(|i| layers.get(i).copied()).filter_map(number).chain(made_now.iter().copied()).chain(asked).collect();
                 let index = l["index"].as_i64().filter(|n| !made_now.contains(n) && !stays(*n)).unwrap_or_else(|| (0..).find(|i| !used.contains(i)).unwrap_or(0));
                 if let (Some(kind), "COLLISION_BOX") = (kind, ty) {
-                    made["pluginMetadata"] = json!({ meta: { "collisionBoxType": kind, "index": index } });
+                    // (a box only SSF2 has is kept as the type Fraymakers has nearest it, and says which it is in what Peptide keeps)
+                    let own = ssf2_converter::sprite_parser::own_box_type(kind);
+                    made["pluginMetadata"] = json!({ meta: { "collisionBoxType": own.unwrap_or(kind), "index": index } });
+                    if own.is_some() { made["pluginMetadata"][ssf2_converter::image_map::META] = json!({ "box": kind }); }
                 }
                 // a point has the fields of its kind, no more and no fewer: as the one it copies has them, else one in the file, else a plain one
                 if ty == "POINT" {
@@ -492,7 +495,7 @@ pub(super) fn sync_shape(text: &mut String, shape: &Value) -> Result<(), String>
 /// keyframe or symbol with that id. the values are changed where they stand in the file's
 /// text, so not one other byte of it differs (an entity is megabytes of someone's work, and a
 /// file written out afresh would reorder its keys and reround its numbers).
-fn prepare_entity(fraytools: &Path, stem: &str, changes: &[&Value]) -> Result<(PathBuf, String, String), String> {
+pub(crate) fn prepare_entity(fraytools: &Path, stem: &str, changes: &[&Value]) -> Result<(PathBuf, String, String), String> {
     let dir = fraytools.parent().ok_or_else(|| "project path has no parent".to_string())?;
     let found = find_entity(&dir.join("library"), stem).ok_or_else(|| format!("there's no entity called {stem} in this project"))?;
     let path = &found;
@@ -507,11 +510,27 @@ fn prepare_entity(fraytools: &Path, stem: &str, changes: &[&Value]) -> Result<(P
         }
     }
     // an animation's shape next (layers, keyframes and boxes put in or taken out), then the fields
-    for change in changes.iter().filter(|c| c["shape"].is_object()) { sync_shape(&mut text, &change["shape"])?; }
+    for change in changes.iter().filter(|c| c["shape"].is_object()) {
+        // (a box only SSF2 has goes in a project kept in it and no other)
+        if change["shape"]["layers"].as_array().into_iter().flatten().filter_map(|l| l["kind"].as_str()).any(|k| ssf2_converter::sprite_parser::own_box_type(k).is_some()) {
+            crate::native_project::require(dir, "ownBoxes").map_err(|e| e.to_string())?;
+        }
+        sync_shape(&mut text, &change["shape"])?;
+    }
     let entity: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     for change in changes.iter().filter(|c| !c["shape"].is_object() && !c["top"].is_object()) {
         let (Some(list), Some(id), Some(set)) = (change["list"].as_str(), change["id"].as_str(), change["set"].as_object()) else { return Err("an entity change needs a list, an id and what to set".into()) };
         if !entity[list].as_array().is_some_and(|a| a.iter().any(|v| v["$id"].as_str() == Some(id))) { return Err(format!("{stem} has nothing in its {list} with the id {id}")); }
+        // (a box only SSF2 has that is known by its name alone says which it is before that changes)
+        if list == "layers" && set.contains_key("name") && !set.contains_key("pluginMetadata") {
+            let was: Vec<Value> = entity[list].as_array().into_iter().flatten().filter(|v| v["$id"].as_str() == Some(id)).cloned().collect();
+            let mut said = json!(was);
+            super::say_own(&mut said, crate::native_project::own_boxes(dir).as_ref());
+            if let (Some((from, to)), true) = (object_span(&text, id), ssf2_converter::box_map::own_kind(&said[0]) != ssf2_converter::box_map::own_kind(&was[0])) {
+                let marked = with_field(&text[from..to], "pluginMetadata", &serde_json::to_string(&said[0]["pluginMetadata"]).map_err(|e| e.to_string())?);
+                text.replace_range(from..to, &marked);
+            }
+        }
         for (key, value) in set {
             if !settable(list, key, value) { return Err(format!("{key} of {list} is not something the editor sets")); }
             if list == "symbols" && BODY_FIELDS.contains(&key.as_str()) { crate::native_project::require(dir, "collisionBody").map_err(|e| e.to_string())?; }
