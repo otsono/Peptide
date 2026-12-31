@@ -172,7 +172,7 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
         // a box layer of the trail's kind that the game will not read, for its name
         if let Some(layers) = moves.get(&move_name).and_then(|m| m["layers"].as_array()) {
             for asked in [&front, &back].into_iter().flatten() {
-                let ofs: Vec<&Value> = layers.iter().filter(|l| l["kind"].as_str().is_some_and(|k| box_key(k) == box_key(asked))).collect();
+                let ofs: Vec<&Value> = layers.iter().filter(|l| l["type"] == "COLLISION_BOX" && l["kind"].as_str().is_some_and(|k| box_key(k) == box_key(asked))).collect();
                 if let Some(l) = ofs.iter().find(|l| !game_reads(l["kind"].as_str().unwrap_or(""), l["name"].as_str().unwrap_or(""))) {
                     let kind = l["kind"].as_str().unwrap_or("");
                     notes.push(format!("the game reads no boxes from the layer \"{}\": a {} layer's name starts with {}", l["name"].as_str().unwrap_or(""), kind, kind.to_lowercase().replace('_', "")));
@@ -1151,10 +1151,10 @@ pub fn game_reads(kind: &str, name: &str) -> bool {
     name.starts_with(&kind.to_lowercase().replace('_', ""))
 }
 
-/// the custom box kinds each animation of an entity has a layer of, by the animation's name:
+/// the custom box kinds each animation of an entity has a layer of (a box or a point), by the animation's name:
 /// what the editor needs to tell a box a trail may take from one something else already uses.
 fn custom_kinds(entity: &Value) -> Value {
-    let kind_of = |l: &Value| l["pluginMetadata"].as_object().and_then(|m| m.values().find_map(|v| v["collisionBoxType"].as_str()))
+    let kind_of = |l: &Value| l["pluginMetadata"].as_object().and_then(|m| m.values().find_map(|v| v["collisionBoxType"].as_str().or(v["pointType"].as_str())))
         .filter(|t| t.contains("CUSTOM")).map(str::to_string);
     let mut out = serde_json::Map::new();
     for anim in entity["animations"].as_array().into_iter().flatten() {

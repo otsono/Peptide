@@ -1040,7 +1040,7 @@
     Object.keys(d.moves||{}).forEach(key=>{ const m=d.moves[key]; if(m&&m.entity===entity){ const name=key.split("::").pop(); if(!use[name]) use[name]=[]; } });
     Object.keys(use).forEach(name=>{
       const key=entity===TRAIL.home?name:entity+"::"+name, move=d.moves[key], reads={};
-      const kinds=move?(move.layers||[]).filter(l=>l.type==="COLLISION_BOX"&&l.kind&&l.kind.indexOf("CUSTOM")===0).map(l=>l.kind):use[name];
+      const kinds=move?(move.layers||[]).filter(l=>(l.type==="COLLISION_BOX"||l.type==="POINT")&&l.kind&&l.kind.indexOf("CUSTOM")===0).map(l=>l.kind):use[name];
       if(entity===TRAIL.home) trailsOn(name).forEach(t=>{ if(t.live.front) reads[t.live.front]=1; if(t.live.back) reads[t.live.back]=1; });
       kinds.map(trailBoxKey).filter((k, i, a)=>a.indexOf(k)===i).forEach(k=>{ if(!reads[k]) taken[k]=(taken[k]||0)+1; }); });
     return taken;

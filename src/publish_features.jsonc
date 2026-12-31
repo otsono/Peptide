@@ -35,6 +35,8 @@
     "animationsAnywhere": true,
     // a point on an animation or a stage (where a grab holds, where a fighter enters), set in the editor
     "points": true,
+    // a point an attack pulls toward, or one the code reads as a custom box
+    "autolinkPoints": true,
     // a floor, a camera box or a death box put into a stage. a package has the pieces its stage came with
     "stagePieces": true,
     // what the manifest says of the package beside its names: its id, and each content's id, type and the scripts,
@@ -55,6 +57,7 @@
     // a grab's hold point is its own grab hold box, and any other point a custom box its code can read. on a stage: a
     // start or a respawn for a player it has none for, or a named clip its code reads the place of
     "points": true,
+    "autolinkPoints": false,
     "stagePieces": false,
     "manifestLinks": false
   }
