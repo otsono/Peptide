@@ -31,7 +31,7 @@ fn uuid(char_id: &str, context: &str) -> String {
 
 // ─── Box type → Fraymakers metadata type string ──────────────────────────────
 
-fn box_type_to_fm(bt: BoxType) -> &'static str {
+pub(crate) fn box_type_to_fm(bt: BoxType) -> &'static str {
     match bt {
         BoxType::Hitbox     => "HIT_BOX",
         BoxType::Hurtbox    => "HURT_BOX",
@@ -54,6 +54,14 @@ fn box_type_to_fm(bt: BoxType) -> &'static str {
         // GrabHoldBox uses a POINT layer, not COLLISION_BOX — handled separately.
         BoxType::GrabHoldBox  => "GRAB_HOLD_POINT",
     }
+}
+
+/// what a box's layer says of it. in a project kept in SSF2 (its boxes are recorded), a box only SSF2 has
+/// says which it is too, as its Fraymakers kind doesn't tell
+fn box_meta(inst: &str, fm_type: &str, index: usize) -> Value {
+    let mut meta = json!({ "com.fraymakers.FraymakersMetadata": { "collisionBoxType": fm_type, "index": index } });
+    if let Some(own) = crate::sprite_parser::own_box(inst).filter(|_| crate::box_map::recording()) { meta[crate::image_map::META] = json!({ "box": own }); }
+    meta
 }
 
 /// Convert an SSF2 instance name to a Fraymakers layer name.
@@ -1016,12 +1024,7 @@ pub fn generate_entity(
                         "locked": false,
                         "defaultAlpha": 0.5,
                         "defaultColor": color,
-                        "pluginMetadata": {
-                            "com.fraymakers.FraymakersMetadata": {
-                                "collisionBoxType": fm_box_type,
-                                "index": box_idx
-                            }
-                        }
+                        "pluginMetadata": box_meta(inst_name, fm_box_type, box_idx)
                     }));
                 }
                 anim_layer_ids.push(layer_id);
@@ -2332,12 +2335,7 @@ fn push_box_layers(keyframes: &mut Vec<Value>, layers: &mut Vec<Value>, symbols:
                 "locked": false,
                 "defaultAlpha": 0.5,
                 "defaultColor": color,
-                "pluginMetadata": {
-                    "com.fraymakers.FraymakersMetadata": {
-                        "collisionBoxType": fm_box_type,
-                        "index": box_idx
-                    }
-                }
+                "pluginMetadata": box_meta(inst_name, fm_box_type, box_idx)
             }));
         }
         out.push(layer_id);

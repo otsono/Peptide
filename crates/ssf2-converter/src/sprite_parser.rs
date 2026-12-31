@@ -67,6 +67,31 @@ pub enum BoxType {
     GrabHoldBox,
 }
 
+/// the boxes only SSF2 has: the kind a project kept in SSF2 gives each, and its name in a package. in a
+/// Fraymakers file each is a box of another kind (`entity_gen::box_type_to_fm`), so a layer of one says
+/// its own kind in what Peptide keeps on it (`box_map::own_kind`)
+pub const OWN_BOXES: [(&str, &str); 10] = [
+    ("ITEM_BOX", "itemBox"), ("CAM_BOX", "camBox"), ("CATCH_BOX", "catchBox"), ("HOMING_BOX", "homing"), ("PLOCK_BOX", "pLockBox"),
+    ("SHIELD_BOX", "shieldBox"), ("SHIELD_PROJECTILE_BOX", "shieldProjectileBox"), ("SHIELD_ATTACK_BOX", "shieldAttackBox"),
+    ("HAT_BOX", "hatBox"), ("RANGE_BOX", "range"),
+];
+
+/// the kind of an instance only SSF2 has a box for, by its name (`itemBox2` is an `ITEM_BOX`)
+pub fn own_box(name: &str) -> Option<&'static str> {
+    let lower = name.to_lowercase();
+    let bare = lower.trim_end_matches(|c: char| c.is_ascii_digit());
+    OWN_BOXES.iter().find(|(_, n)| { let n = n.to_lowercase(); bare == n || (n.ends_with("box") && lower.starts_with(&n)) }).map(|b| b.0)
+}
+
+/// a kind only SSF2 has a box for, as `OWN_BOXES` has it
+pub fn own_kind_of(kind: &str) -> Option<&'static str> { OWN_BOXES.iter().find(|b| b.0 == kind).map(|b| b.0) }
+
+/// what an instance name's kind is in a Fraymakers file: its box type, for a kind only SSF2 has (`OWN_BOXES`)
+pub fn own_box_type(kind: &str) -> Option<&'static str> {
+    let name = OWN_BOXES.iter().find(|b| b.0 == kind)?.1;
+    BoxType::from_instance_name(name).map(crate::entity_gen::box_type_to_fm)
+}
+
 impl BoxType {
     /// Map SSF2 instance name → BoxType
     pub fn from_instance_name(name: &str) -> Option<BoxType> {
@@ -94,9 +119,10 @@ impl BoxType {
         } else if lower.starts_with("counterbox") {
             // read as a hurtbox by the fallback below, a counter was a place to be hit
             Some(BoxType::CounterBox)
-        } else if lower.starts_with("cambox") || lower.starts_with("catchbox") || lower == "range" {
-            // the source's own framing and range tests, which collide with nothing; read as
-            // hurtboxes by the fallback below they were places to be hit
+        } else if lower.starts_with("cambox") || lower.starts_with("catchbox") || lower.starts_with("plockbox")
+            || ["range", "homing"].contains(&lower.trim_end_matches(|c: char| c.is_ascii_digit())) {
+            // the source's own framing and range tests, and where a projectile is held, which
+            // collide with nothing; read as hurtboxes by the fallback below they were places to be hit
             Some(BoxType::InertBox)
         } else if lower.starts_with("ledgebox") || lower.starts_with("ledgegrab")
             // SSF2 calls it `hand`: the box a fighter REACHES with, drawn on the aerials that can

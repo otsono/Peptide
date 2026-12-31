@@ -386,8 +386,8 @@ pub(crate) fn library_entities(lib: &Path) -> Vec<(String, PathBuf)> {
     }).collect()
 }
 
-/// an entity as last read: the stamp of its file then, and what it held with its mark, or why it did not read
-type EntitySeen = HashMap<PathBuf, ((std::time::SystemTime, u64), Result<(Arc<Value>, String), String>)>;
+/// an entity as last read: the stamp of its file then (and of what says its boxes, `own_boxes_stamp`), and what it held with its mark, or why it did not read
+type EntitySeen = HashMap<PathBuf, ((std::time::SystemTime, u64, Option<(std::time::SystemTime, u64)>), Result<(Arc<Value>, String), String>)>;
 static ENTITIES: std::sync::Mutex<Option<EntitySeen>> = std::sync::Mutex::new(None);
 
 /// every entity of `library_entities`, in its order, with what it holds. only the ones changed since are read again, and only one
@@ -396,11 +396,18 @@ pub(crate) fn entities_read(lib: &Path) -> Vec<(String, PathBuf, Result<(Arc<Val
     let mut held = ENTITIES.lock().unwrap_or_else(|e| e.into_inner());
     let was = held.take().unwrap_or_default();
     let files = library_entities(lib);
+    // (its boxes only SSF2 has said on each layer, read once and only for an entity read again)
+    let dir = lib.parent().unwrap_or(lib);
+    let own_at = crate::native_project::own_boxes_stamp(dir);
+    let own = std::sync::OnceLock::new();
     let now: Vec<_> = files.par_iter().map(|(_, path)| {
-        let stamp = std::fs::metadata(path).map(|m| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len())).unwrap_or((std::time::UNIX_EPOCH, 0));
+        let stamp = std::fs::metadata(path).map(|m| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len(), own_at)).unwrap_or((std::time::UNIX_EPOCH, 0, own_at));
         if let Some(e) = was.get(path).filter(|e| e.0 == stamp && e.1.is_ok()) { return e.clone(); }
         (stamp, std::fs::read_to_string(path).map_err(|e| e.to_string())
-            .and_then(|t| serde_json::from_str::<Value>(&t).map(|v| (Arc::new(v), staged::hash(t.as_bytes()))).map_err(|e| e.to_string())))
+            .and_then(|t| serde_json::from_str::<Value>(&t).map(|mut v| {
+                say_own(&mut v["layers"], own.get_or_init(|| crate::native_project::own_boxes(dir)).as_ref());
+                (Arc::new(v), staged::hash(t.as_bytes()))
+            }).map_err(|e| e.to_string())))
     }).collect();
     *held = Some(files.iter().map(|(_, p)| p.clone()).zip(now.iter().cloned()).collect());
     files.into_iter().zip(now).map(|((key, path), (_, read))| (key, path, read)).collect()
@@ -889,12 +896,12 @@ fn animation_data(entity: &Value, anim: &Value) -> Option<(Value, Vec<String>)> 
             one
         }).collect();
         let meta = layer["pluginMetadata"].as_object().and_then(|m| m.values().next());
-        let kind = meta.and_then(|m| ["collisionBoxType", "pointType", "containerType", "lineSegmentType"].iter().find_map(|k| m[*k].as_str()));
+        let kind = layer_kind(layer).or_else(|| meta.and_then(|m| ["containerType", "lineSegmentType"].iter().find_map(|k| m[*k].as_str())));
         all_layers.push(json!({ "id": layer["$id"], "name": layer["name"], "type": layer["type"], "hidden": layer["hidden"].as_bool().unwrap_or(false),
             "locked": layer["locked"].as_bool().unwrap_or(false), "kind": kind, "index": meta.and_then(|m| m["index"].as_u64()), "keyframes": frames_of,
             "language": layer["language"].as_str().filter(|l| !l.is_empty()), "pluginMetadata": layer["pluginMetadata"] }));
         let kind = layer["type"].as_str().unwrap_or("");
-        let box_type = layer["pluginMetadata"].as_object().and_then(|m| m.values().find_map(|v| v["collisionBoxType"].as_str()));
+        let box_type = layer_kind(layer).filter(|_| kind == "COLLISION_BOX");
         let mut at = 0usize;
         let kfs: Vec<&Value> = layer["keyframes"].as_array().into_iter().flatten().filter_map(|k| k.as_str().and_then(|id| keyframes.get(id)).copied()).collect();
         for (n, kf) in kfs.iter().enumerate() {
@@ -1151,10 +1158,30 @@ pub fn game_reads(kind: &str, name: &str) -> bool {
     name.starts_with(&kind.to_lowercase().replace('_', ""))
 }
 
+/// the kind of a box or point layer: one only SSF2 has, in a project kept in it, else the one its Fraymakers type says
+pub(crate) fn layer_kind(layer: &Value) -> Option<&str> {
+    ssf2_converter::box_map::own_kind(layer)
+        .or_else(|| layer["pluginMetadata"].as_object().and_then(|m| m.values().find_map(|v| v["collisionBoxType"].as_str().or(v["pointType"].as_str()))))
+}
+
+/// an entity's layers with which of them are boxes only SSF2 has said on each: the ones a project imported before that
+/// was kept has them by its import (`own`, by layer id) or its name, and a project that can have none (`None`) says none
+pub(super) fn say_own(layers: &mut Value, own: Option<&HashMap<String, &'static str>>) {
+    for l in layers.as_array_mut().into_iter().flatten() {
+        let said = ssf2_converter::box_map::own_kind(l).is_some();
+        let kind = own.and_then(|own| l["$id"].as_str().and_then(|i| own.get(i)).copied().or_else(|| ssf2_converter::box_map::own_kind_named(l).and_then(ssf2_converter::sprite_parser::own_kind_of)));
+        let Some(meta) = l["pluginMetadata"].as_object_mut().filter(|_| said != kind.is_some()) else { continue };
+        match kind {
+            Some(kind) => { meta.entry(ssf2_converter::image_map::META).or_insert_with(|| json!({}))["box"] = json!(kind); }
+            None => { if let Some(m) = meta.get_mut(ssf2_converter::image_map::META).and_then(Value::as_object_mut) { m.remove("box"); } }
+        }
+    }
+}
+
 /// the custom box kinds each animation of an entity has a layer of (a box or a point), by the animation's name:
 /// what the editor needs to tell a box a trail may take from one something else already uses.
 fn custom_kinds(entity: &Value) -> Value {
-    let kind_of = |l: &Value| l["pluginMetadata"].as_object().and_then(|m| m.values().find_map(|v| v["collisionBoxType"].as_str().or(v["pointType"].as_str())))
+    let kind_of = |l: &Value| layer_kind(l)
         .filter(|t| t.contains("CUSTOM")).map(str::to_string);
     let mut out = serde_json::Map::new();
     for anim in entity["animations"].as_array().into_iter().flatten() {
@@ -1174,7 +1201,7 @@ fn custom_boxes(entity: &Value, name: &str) -> usize {
     let ids: Vec<&str> = anim["layers"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).collect();
     entity["layers"].as_array().into_iter().flatten()
         .filter(|l| l["$id"].as_str().is_some_and(|id| ids.contains(&id)))
-        .filter(|l| l["pluginMetadata"].as_object().is_some_and(|m| m.values().any(|v| v["collisionBoxType"].as_str().is_some_and(|t| t.contains("CUSTOM")))))
+        .filter(|l| l["type"] == "COLLISION_BOX" && layer_kind(l).is_some_and(|t| t.contains("CUSTOM")))
         .map(|l| l["keyframes"].as_array().map_or(0, |k| k.len())).sum()
 }
 
@@ -1203,4 +1230,5 @@ use library::sprite_named;
 pub(crate) use library::frame_codes;
 pub use library::{file_references, library_op, place_json, scripts_json};
 pub use save::save;
+#[cfg(test)] pub(crate) use save::prepare_entity;
 pub use staged::trash_list;

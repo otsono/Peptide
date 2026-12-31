@@ -232,7 +232,7 @@
     const boxy=l=>l.type==="COLLISION_BOX"||l.type==="POINT"||l.type==="LINE_SEGMENT";
     // a frame of a layer: what goes in on that frame, and the keyframe it falls in (with others picked, what is done to them all)
     const frameItems=(l, f, part)=>{
-      const k=edKeyAt(l, f), lock=!!l.locked, at=k&&k.start===f, many=k&&ED.keys&&ED.keys[k.id]&&Object.keys(ED.keys).length>1, one=part!=="key"&&edPart(now), clip=!!(ED.clip&&ED.clip.length), i=k?l.keyframes.indexOf(k):-1;
+      const k=edKeyAt(l, f), lock=!!l.locked, at=k&&k.start===f, many=k&&ED.keys&&ED.keys[k.id]&&Object.keys(ED.keys).length>1, one=part!=="key"&&edPart(now), clip=!!edClip().length, i=k?l.keyframes.indexOf(k):-1;
       const pick=fn=>()=>{ if(k&&!(ED.keys&&ED.keys[k.id])){ ED.keys={}; ED.keys[k.id]=1; } fn(); };
       const on=fn=>redraw(()=>{ if(!(ED.keys&&ED.keys[k.id])) ED.keys={}; ED.sel={ kind:"layer", id:l.id }; fn(); });      // (for this one, or for the group it is in)
       const sym=k&&k.symbol, plain=l.type==="FRAME_SCRIPT"||l.type==="LABEL";

@@ -503,7 +503,7 @@ fn names_are_matched_against_the_formats_words_alone() {
     const WORDS: &[&str] = &[
         // boxes and boundaries
         "absorbbox", "attack_box", "attackbox", "boundary", "box", "cambox", "camboundary", "catchbox", "collision", "collisionbox", "collison", "collisonbox",
-        "counterbox", "custombox", "deathboundary", "grab", "grabbox", "hand", "hatbox", "hitbox", "hurtbox", "item_box", "itembox", "ledgebox", "ledgegrab",
+        "counterbox", "custombox", "deathboundary", "grab", "grabbox", "hand", "hatbox", "hitbox", "hurtbox", "item_box", "itembox", "ledgebox", "ledgegrab", "plockbox",
         "reflectbox", "reversebox", "shieldattackbox", "shieldbox", "shieldprojectilebox", "touchbox",
         // a stage's ground, ledges and planes
         "_bg", "_fg", "background", "cambg", "foreground", "ledge_mc", "ledge_mc_left", "ledge_mc_right", "light_source", "mask", "platform", "shadowmask",

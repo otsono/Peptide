@@ -333,13 +333,18 @@ the SSF2 instance name on the PlaceObject determines the FM box type. see
 | `absorbBox`, `shieldProjectileBox` | `ABSORB_BOX` | a projectile that meets it ends there |
 | `counterBox` | `COUNTER_BOX` | |
 | `shieldBox`, `shieldAttackBox` | `NONE` | shield damage in the source; this engine's shield is a state, not a box |
-| `camBox`, `catchBox`, `range` | `NONE` | the source's own framing and range tests |
+| `camBox`, `catchBox`, `range`, `homing`, `pLockBox` | `NONE` | the source's own framing and range tests, and where a projectile is held to its fighter |
+| `hatBox` | `CUSTOM_BOX_A` | where a copied power's hat sits |
 | `ledgeBox` / `ledgegrabbox` / `hand` | `LEDGE_GRAB_BOX` | |
 | anything else `*box` | `HURT_BOX` | Fallback |
 
 a box that collides as something is named for its type the way the format names it (`HIT_BOX` →
 `hitbox<N>`, `REFLECT_BOX` → `reflectbox<N>`): the engine keys on the layer name too, and a reflect
 box named `reversebox0` reflected nothing. only a `NONE` box keeps its source name.
+
+a project kept in SSF2 says which box a layer is where its Fraymakers type doesn't: `box` in
+`com.peptide.PeptideMetadata` (`ITEM_BOX`, `HOMING_BOX`..., `sprite_parser::OWN_BOXES`). the editor shows
+that kind (`trail_view::layer_kind`), and publishing names a new one by it (`box_map::own_kind`).
 
 **`touchBox` → grabholdpoint (verified):**
 - layer type is `POINT`, not `COLLISION_BOX`.
