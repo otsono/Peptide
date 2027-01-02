@@ -32,9 +32,6 @@ jobs:
       - name: Set up the Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache cargo + build
-        uses: Swatinem/rust-cache@v2
-
       - name: Build + stage the Linux binary
         run: ./tools/make-linux.sh
 

@@ -16,6 +16,10 @@ build:
 test:
     cargo test --workspace
 
+# the same tests over several processes at once
+test-parallel:
+    tools/test-parallel.py
+
 # the checks on the game's own files, apart from the tests: needs your SSF2 packages and a Mac with
 # the SSF2 app. `just real reader tags` runs those two alone
 real *args:

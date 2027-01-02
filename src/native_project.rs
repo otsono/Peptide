@@ -163,20 +163,23 @@ impl ProjectTag {
         Ok(out)
     }
 
-    pub fn save(&self, project_dir: &Path) -> Result<()> {
+    pub fn save(&self, project_dir: &Path) -> Result<()> { self.save_by(project_dir, crate::platform::write_atomic) }
+
+    /// `save`, each file written by `write` (a project still being put together needs none of what keeps a saved one whole)
+    fn save_by(&self, project_dir: &Path, write: fn(&Path, String) -> std::io::Result<()>) -> Result<()> {
         // (a folder with no project file yet keeps them beside it)
-        if project_file(project_dir).is_none() { return Ok(crate::platform::write_atomic(&project_dir.join(TAG), serde_json::to_string_pretty(&self.0)?)?) }
+        if project_file(project_dir).is_none() { return Ok(write(&project_dir.join(TAG), serde_json::to_string_pretty(&self.0)?)?) }
         // (the project file last: one of its scripts' files failing leaves it as it was)
         for (path, text) in self.files(project_dir, None)?.into_iter().rev() {
             if std::fs::read_to_string(&path).is_ok_and(|now| now == text) { continue }
-            crate::platform::write_atomic(&path, text).with_context(|| format!("writing {}", path.display()))?;
+            write(&path, text).with_context(|| format!("writing {}", path.display()))?;
         }
         // the file beside them goes once every project file in the folder has what it says (one that does not read still needs it)
         let Some(old) = read_json(&project_dir.join(TAG)).filter(Value::is_object) else { return Ok(()) };
         let told = |p: PathBuf| -> Result<()> {
             let text = std::fs::read_to_string(&p)?;
             if serde_json::from_str::<Value>(&text)?["pluginMetadata"][NOTES].is_object() { return Ok(()) }
-            Ok(crate::platform::write_atomic(&p, ProjectTag(old.clone()).files(project_dir, Some(&text))?.remove(0).1)?)
+            Ok(write(&p, ProjectTag(old.clone()).files(project_dir, Some(&text))?.remove(0).1)?)
         };
         if project_files(project_dir).into_iter().map(told).filter(Result::is_err).count() == 0 { let _ = std::fs::remove_file(project_dir.join(TAG)); }
         Ok(())
@@ -1789,12 +1792,12 @@ fn import_into(mut opts: ConvertOptions, replace: bool, whole: bool) -> Result<C
         said["named"] = Manifest::of_project(&made)
             .map(|m| json!(m.content().iter().map(|c| json!({ "id": c["id"], "type": c["type"], "name": c["name"], "title": c["title"], "artist": c["artist"], "description": c["description"] })).collect::<Vec<_>>()))
             .unwrap_or_default();
-        ProjectTag(said).save(&made)?;
+        ProjectTag(said).save_by(&made, |p, t| std::fs::write(p, t))?;
         // (it publishes as it came: FrayTools makes `./build` itself, and no other folder)
         if let Some(file) = crate::platform::find_project_file(&made) {
             let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&file)?)?;
             v["publishFolders"] = json!([{ "id": if raw.first() == Some(&0x78) { "dat0" } else { "ssf0" }, "path": "./build" }]);
-            crate::platform::write_atomic(&file, serde_json::to_string_pretty(&v)?)?;
+            std::fs::write(&file, serde_json::to_string_pretty(&v)?)?;
         }
         // what the package declares, in the stats scripts the tag now names
         for (fighter, d) in &declared_said {

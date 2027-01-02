@@ -25,7 +25,8 @@ fn write_beside(path: &Path, bytes: &[u8]) -> std::io::Result<(PathBuf, PathBuf)
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         f.write_all(bytes)?;
         if let Some(p) = &perms { f.set_permissions(p.clone())?; }
-        let _ = f.sync_all();
+        // (the tests' files need not outlast a power cut, and every test at once waits on the one disk)
+        if !cfg!(test) { let _ = f.sync_all(); }
         Ok(())
     })();
     if let Err(e) = write_res {

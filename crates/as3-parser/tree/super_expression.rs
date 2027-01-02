@@ -8,7 +8,7 @@ use serde::{Serialize, Deserialize};
 /// following property operator is limited to access a property from the base class
 /// or invoke a method of the base class.
 /// 
-/// ```
+/// ```plain
 /// super.f()
 /// ```
 #[derive(Clone, Serialize, Deserialize)]
