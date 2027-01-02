@@ -167,7 +167,8 @@ faller, a heavy, unusual specials).
 ## 0. the tests
 
 ```bash
-cargo test --workspace            # or `just test`: the whole suite, in seconds once built
+cargo test --workspace            # or `just test`: the whole suite
+tools/test-parallel.py            # or `just test-parallel`: the same tests over several processes, sooner (what github runs)
 ```
 
 every test runs and passes from the repository alone: no SSF2 packages, no installed game, no
